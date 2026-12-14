@@ -1,0 +1,123 @@
+"""Prétraitement d'une photo avant l'OCR.
+
+Ordre : recadrage et redressement, agrandissement, reflets, contraste (CLAHE),
+puis binarisation si demandée. Les images sont au format BGR d'OpenCV.
+"""
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+def charger(chemin: str | Path) -> np.ndarray:
+    # imdecode plutôt que imread : accepte les accents dans les chemins Windows.
+    chemin = Path(chemin)
+    if not chemin.is_file():
+        raise FileNotFoundError(f"Image introuvable : {chemin}")
+    image = cv2.imdecode(np.fromfile(chemin, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"Image illisible : {chemin}")
+    return image
+
+
+def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
+    """Isole l'objet posé sur un fond uni et le redresse (grand côté horizontal).
+
+    Renvoie l'image d'origine si aucun objet net n'est trouvé.
+    """
+    h, l = image.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = max(2, min(h, l) // 50)
+    bord = np.concatenate(
+        [
+            lab[:b].reshape(-1, 3),
+            lab[-b:].reshape(-1, 3),
+            lab[:, :b].reshape(-1, 3),
+            lab[:, -b:].reshape(-1, 3),
+        ]
+    )
+    distance = np.linalg.norm(lab - np.median(bord, axis=0), axis=2)
+    distance = cv2.GaussianBlur(np.clip(distance, 0, 255).astype(np.uint8), (5, 5), 0)
+    seuil, masque = cv2.threshold(distance, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    if seuil < 4:  # pas de contraste entre l'objet et le fond
+        return image
+
+    # Fermeture : relie les morceaux de l'objet (verre transparent, texte).
+    t = max(3, min(h, l) // 25) | 1
+    masque = cv2.morphologyEx(masque, cv2.MORPH_CLOSE, np.ones((t, t), np.uint8))
+    contours, _ = cv2.findContours(masque, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return image
+    contour = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(contour) < 0.02 * h * l:
+        return image
+
+    (cx, cy), (lo, ha), angle = cv2.minAreaRect(contour)
+    if lo < ha:
+        lo, ha, angle = ha, lo, angle - 90
+    # Ramène l'angle dans ]-90, 90] pour ne pas retourner l'objet sans raison.
+    angle = (angle + 90) % 180 - 90
+
+    m = 2 * marge * max(lo, ha)
+    taille = (int(lo + m), int(ha + m))
+    matrice = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)
+    matrice[0, 2] += taille[0] / 2 - cx
+    matrice[1, 2] += taille[1] / 2 - cy
+    fond = tuple(float(v) for v in np.median(image[:b].reshape(-1, 3), axis=0))
+    return cv2.warpAffine(
+        image, matrice, taille, flags=cv2.INTER_CUBIC, borderValue=fond
+    )
+
+
+def agrandir(
+    image: np.ndarray, grand_cote: int = 1600, facteur_max: float = 4.0
+) -> np.ndarray:
+    """Amène le grand côté à `grand_cote` pixels (réduit aussi les très grandes)."""
+    facteur = min(grand_cote / max(image.shape[:2]), facteur_max)
+    interpolation = cv2.INTER_CUBIC if facteur > 1 else cv2.INTER_AREA
+    return cv2.resize(image, None, fx=facteur, fy=facteur, interpolation=interpolation)
+
+
+def reduire_reflets(image: np.ndarray) -> np.ndarray:
+    """Comble les petites taches saturées (reflets).
+
+    Seules les taches bien plus épaisses qu'un trait de lettre sont traitées,
+    pour ne pas effacer un texte blanc. Le texte caché sous un reflet n'est pas
+    retrouvé : il faut une autre vue ou un autre éclairage.
+    """
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    sature = ((hsv[..., 2] > 245) & (hsv[..., 1] < 40)).astype(np.uint8)
+    cote = max(5, min(image.shape[:2]) // 30)
+    noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (cote, cote))
+    taches = cv2.morphologyEx(sature, cv2.MORPH_OPEN, noyau)
+    part = taches.mean()
+    # Au-delà de 10 %, c'est une surface blanche et non un reflet.
+    if part == 0 or part > 0.10:
+        return image
+    taches = cv2.dilate(taches, np.ones((5, 5), np.uint8))
+    return cv2.inpaint(image, taches, 5, cv2.INPAINT_TELEA)
+
+
+def ameliorer_contraste(image: np.ndarray, limite: float = 2.0) -> np.ndarray:
+    """CLAHE sur la luminosité seule, pour garder les couleurs."""
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    clahe = cv2.createCLAHE(clipLimit=limite, tileGridSize=(8, 8))
+    lab[..., 0] = clahe.apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def binariser(image: np.ndarray) -> np.ndarray:
+    """Noir et blanc par seuil local. À mesurer avant usage : peut dégrader l'OCR."""
+    gris = cv2.medianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 3)
+    bloc = max(31, min(image.shape[:2]) // 12) | 1
+    binaire = cv2.adaptiveThreshold(
+        gris, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, bloc, 12
+    )
+    return cv2.cvtColor(binaire, cv2.COLOR_GRAY2BGR)
+
+
+def pretraiter(image: np.ndarray, binarisation: bool = False) -> np.ndarray:
+    image = agrandir(recadrer(image))
+    image = ameliorer_contraste(reduire_reflets(image))
+    return binariser(image) if binarisation else image

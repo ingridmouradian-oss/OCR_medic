@@ -1,0 +1,106 @@
+import pytest
+
+from vision_ocr.extraction import Ligne, extraire
+
+
+def champs(*textes, noms=None):
+    return extraire([Ligne.uniforme(t) for t in textes], noms)
+
+
+@pytest.mark.parametrize(
+    "texte, attendu",
+    [
+        ("EXP 05/2027", "05/2027"),
+        ("EXP: 05-27", "05/2027"),
+        ("PER 05.2027", "05/2027"),
+        ("PER. 5/27", "05/2027"),
+        ("EXP 2027-05", "05/2027"),
+        ("EXP MAI 2027", "05/2027"),
+        ("EXP JUIL. 2027", "07/2027"),
+        ("EXP 052027", "05/2027"),
+        ("EXP 31/05/2027", "31/05/2027"),
+        ("EXP O5/2O27", "05/2027"),  # O lu à la place de 0
+        ("EXP\n05 2027", "05/2027"),
+        ("FAB 05/2024 EXP 05/2027", "05/2027"),
+        ("EXP 05/2027 FAB 05/2024", "05/2027"),
+        ("LOT EXP\nA1234 05/2027", "05/2027"),
+        ("A1234 05/2027", "05/2027"),  # sans étiquette
+        ("A1234 12 26", None),  # trop ambigu sans étiquette
+        ("EXP 13/2027", None),
+        ("EXP 05/202?", None),
+        ("EXP 0?/2027", None),
+        ("FAB 05/2024", None),
+        ("EXP ??? FAB 05/2024", None),
+        ("EXP 05/2027\nEXP 08/2027", None),  # contradiction
+    ],
+)
+def test_peremption(texte, attendu):
+    assert champs(*texte.split("\n")).peremption == attendu
+
+
+@pytest.mark.parametrize(
+    "texte, attendu",
+    [
+        ("LOT A1234", "A1234"),
+        ("Lot: 23B456", "23B456"),
+        ("L. 88123", "88123"),
+        ("L0T:A1234", "A1234"),
+        ("LOT N° A1234", "A1234"),
+        ("LOT\nA1234", "A1234"),
+        ("LOT A1234 EXP 05/2027", "A1234"),
+        ("LOT EXP\nA1234 05/2027", "A1234"),
+        ("LOT EXP 05/2027", None),
+        ("LOT 500 mg", None),
+        ("LOTION DOUCE", None),
+        ("LOT A1?34", None),
+        ("LOT A1234\nLOT B9999", None),
+        ("LOT A1234\nLOT A1234\nLOT A1Z34", "A1234"),  # plaquette répétée
+    ],
+)
+def test_lot(texte, attendu):
+    assert champs(*texte.split("\n")).lot == attendu
+
+
+@pytest.mark.parametrize(
+    "texte, attendu",
+    [
+        ("500 mg", "500 mg"),
+        ("500mg", "500 mg"),
+        ("0.9 %", "0,9 %"),
+        ("1 000 mg", "1000 mg"),
+        ("10 mg/ml", "10 mg/ml"),
+        ("10 mg / 2 ml", "10 mg/2 ml"),
+        ("1 g/125 mg", "1 g/125 mg"),
+        ("5O0 mq", "500 mg"),
+        ("10 mg\n2 ml", "10 mg"),
+        ("l0 mg", None),  # « 10 » mal lu : ne pas lire « 0 » ni « 10 »
+        ("05 mg", None),  # virgule sans doute perdue
+        ("5? mg", None),
+        ("?0 mg", None),
+        ("250 mg\n50 mg", None),
+    ],
+)
+def test_dosage(texte, attendu):
+    assert champs(*texte.split("\n")).dosage == attendu
+
+
+def test_nom_avec_liste():
+    noms = ["Zentarol", "Mirovane"]
+    assert champs("ZENTAR0L 500 mg", noms=noms).nom == "Zentarol"
+    assert champs("ZENTAROI 500 mg", noms=noms).nom == "Zentarol"
+    assert champs("AUTRECHOSE", noms=noms).nom is None
+
+
+def test_nom_trop_proche_de_deux_medicaments():
+    assert champs("ZENTAROI", noms=["Zentarol", "Zentarox"]).nom is None
+
+
+def test_nom_sans_liste():
+    r = champs("COMPRIME", "ZENTAROL 500 mg", "LOT A1234")
+    assert r.nom == "ZENTAROL"
+    assert r.confiances["nom"] < 1
+
+
+def test_vide():
+    r = extraire([])
+    assert (r.nom, r.dosage, r.lot, r.peremption) == (None,) * 4

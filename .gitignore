@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Données : tout est ignoré, sauf le petit dossier d'exemples
+/data/*
+!/data/exemples/
+
+# Éditeurs et système
+.vscode/
+.idea/
+.DS_Store
+
+# Secrets
+.env

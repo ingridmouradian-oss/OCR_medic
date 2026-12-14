@@ -1,0 +1,322 @@
+"""Extraction par règles du nom, du dosage, du lot et de la péremption.
+
+Principe de sécurité : une valeur illisible, incohérente ou contradictoire donne
+None. Le caractère « ? » marque un désaccord entre vues (voir multivues.py) ;
+aucune valeur contenant ce caractère n'est acceptée.
+"""
+
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from rapidfuzz import fuzz
+
+CHAMPS = ("nom", "dosage", "lot", "peremption")
+
+# Part minimale des votes qu'une valeur doit réunir pour être retenue.
+MAJORITE = 0.6
+# Décote appliquée quand la valeur est déduite sans étiquette explicite.
+DECOTE_SANS_ETIQUETTE = 0.6
+
+
+@dataclass
+class Ligne:
+    """Ligne de texte, avec une confiance (0 à 1) par caractère."""
+
+    texte: str
+    confiances: list[float]
+
+    @classmethod
+    def uniforme(cls, texte: str, confiance: float = 1.0) -> "Ligne":
+        return cls(texte, [confiance] * len(texte))
+
+
+@dataclass
+class Champs:
+    nom: str | None = None
+    dosage: str | None = None
+    lot: str | None = None
+    peremption: str | None = None
+    confiances: dict[str, float] = field(
+        default_factory=lambda: dict.fromkeys(CHAMPS, 0.0)
+    )
+
+
+# --- Outils communs ---------------------------------------------------------
+
+
+def sans_accents(texte: str) -> str:
+    decompose = unicodedata.normalize("NFD", texte)
+    return "".join(c for c in decompose if not unicodedata.combining(c))
+
+
+def _voter(candidats: list[tuple[str, float]]) -> tuple[str | None, float]:
+    """Choisit la valeur majoritaire (poids = confiance), ou None si conflit."""
+    poids, meilleure = defaultdict(float), defaultdict(float)
+    for valeur, confiance in candidats:
+        poids[valeur] += confiance
+        meilleure[valeur] = max(meilleure[valeur], confiance)
+    total = sum(poids.values())
+    if not total:
+        return None, 0.0
+    valeur = max(poids, key=poids.get)
+    part = poids[valeur] / total
+    if part < MAJORITE:
+        return None, 0.0
+    return valeur, meilleure[valeur] * part
+
+
+# --- Péremption -------------------------------------------------------------
+
+_MOIS = {
+    "JAN": 1, "FEV": 2, "FEB": 2, "MAR": 3, "AVR": 4, "APR": 4, "MAI": 5,
+    "MAY": 5, "JUIN": 6, "JUN": 6, "JUIL": 7, "JUL": 7, "AOU": 8, "AUG": 8,
+    "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}  # fmt: skip
+
+# Chiffre, ou lettre que l'OCR confond souvent avec un chiffre.
+_C = r"[0-9OQIl|SB]"
+_CORRECTION = str.maketrans("OQIl|SB", "0011158")
+_SEP = r"\s*[/.\-\s]\s*"
+_DEBUT, _FIN = r"(?<![A-Za-z0-9?/.\-])", r"(?![A-Za-z0-9?]|[/.\-][0-9?])"
+
+_DATE = re.compile(
+    _DEBUT
+    + "(?:"
+    + rf"(?P<j>{_C}{{2}}){_SEP}(?P<jm>{_C}{{2}}){_SEP}(?P<ja>20{_C}{{2}})"
+    + rf"|(?P<ia>20{_C}{{2}}){_SEP}(?P<im>{_C}{{2}})(?:{_SEP}(?P<ij>{_C}{{2}}))?"
+    + rf"|(?P<m>{_C}{{1,2}}){_SEP}(?P<a>2[0O]{_C}{{2}}|{_C}{{2}})"
+    + r"|(?P<lm>[A-Za-z]{3,9})\.?[\s/.\-]*(?P<la>20[0-9]{2}|[0-9]{2})"
+    + rf"|(?P<cm>[0O1I]{_C})(?P<ca>20{_C}{{2}})"
+    + ")"
+    + _FIN
+)
+_ETIQUETTE_EXP = re.compile(
+    r"(?<![A-Za-z])(?:EXP(?:IRY|IRE|\.?\s*DATE)?|P[EÉ]R(?:EMPTION)?|"
+    r"UT(?:ILISER)?\.?\s*AV(?:ANT)?|USE\s*BY)(?![A-Za-z])[\s.:]*",
+    re.I,
+)
+_ETIQUETTE_FAB = re.compile(r"(?<![A-Za-z])(?:FAB|MFG|MFD|MAN)[A-Z]*[\s.:]*$", re.I)
+
+
+def _lire_date(m: re.Match) -> str | None:
+    def entier(groupe: str) -> int:
+        return int(m[groupe].translate(_CORRECTION))
+
+    jour = None
+    if m["j"]:
+        jour, mois, annee = entier("j"), entier("jm"), entier("ja")
+    elif m["ia"]:
+        mois, annee = entier("im"), entier("ia")
+        jour = entier("ij") if m["ij"] else None
+    elif m["m"]:
+        # Au moins un vrai chiffre : évite de lire une date dans un mot.
+        if not re.search(r"\d", m["m"] + m["a"]):
+            return None
+        mois, annee = entier("m"), entier("a")
+    elif m["lm"]:
+        lettres = sans_accents(m["lm"]).upper()
+        mois = _MOIS.get(lettres[:4]) or _MOIS.get(lettres[:3])
+        annee = int(m["la"])
+    else:
+        mois, annee = entier("cm"), entier("ca")
+
+    if annee < 100:
+        annee += 2000
+    if not mois or not 1 <= mois <= 12 or not 2015 <= annee <= 2045:
+        return None
+    if jour is None:
+        return f"{mois:02d}/{annee}"
+    return f"{jour:02d}/{mois:02d}/{annee}" if 1 <= jour <= 31 else None
+
+
+def normaliser_date(texte: str) -> str | None:
+    """« 5-27 », « 05/2027 », « MAI 2027 » -> « 05/2027 »."""
+    m = _DATE.fullmatch(texte.strip())
+    return _lire_date(m) if m else None
+
+
+def extraire_peremption(texte: str, confiances: list[float]):
+    etiquetees, autres = [], []
+    position = 0
+    while m := _DATE.search(texte, position):
+        valeur = _lire_date(m)
+        if valeur is None:
+            position = m.start() + 1
+            continue
+        position = m.end()
+        avant = texte[: m.start()]
+        if _ETIQUETTE_FAB.search(avant):
+            continue
+        confiance = min(confiances[m.start() : m.end()])
+        derniere = None
+        for derniere in _ETIQUETTE_EXP.finditer(avant):
+            pass
+        # L'étiquette précède la date, au plus séparée par le numéro de lot
+        # (présentation « LOT EXP » puis « A1234 05/2027 »).
+        entre = avant[derniere.end() :] if derniere else None
+        if entre is not None and (
+            not entre.strip() or re.fullmatch(r"[A-Z0-9\-]{3,15}\s+", entre)
+        ):
+            etiquetees.append((valeur, confiance))
+        elif not re.fullmatch(r"\S{1,2}\s+\S{2}", m[0]):  # « 12 26 » : trop ambigu
+            autres.append((valeur, confiance * DECOTE_SANS_ETIQUETTE))
+    if etiquetees:
+        return _voter(etiquetees)
+    # Une étiquette EXP sans date lisible : ne pas prendre une autre date.
+    if _ETIQUETTE_EXP.search(texte):
+        return None, 0.0
+    return _voter(autres)
+
+
+# --- Lot --------------------------------------------------------------------
+
+_LOT = re.compile(
+    r"(?<![A-Za-z0-9])(?:L[O0?]T|BATCH|L(?=\s*[.:]))"
+    r"\s*(?:N\s*[°ºo]\.?)?[\s.:\-]*"
+    r"(?:(?:EXP|PER)\b[\s.:/]*)?"
+    r"(?P<lot>[A-Z0-9][A-Z0-9\-/]{2,14})(?![A-Z0-9?])",
+    re.I,
+)
+
+
+def extraire_lot(texte: str, confiances: list[float]):
+    candidats = []
+    for m in _LOT.finditer(texte):
+        valeur = m["lot"].upper().rstrip("-/")
+        reste = texte[m.start("lot") :]
+        if (
+            not re.search(r"\d", valeur)
+            or _DATE.match(texte, m.start("lot"))
+            or _DOSAGE.match(reste)
+        ):
+            continue
+        candidats.append((valeur, min(confiances[m.start("lot") : m.end("lot")])))
+    return _voter(candidats)
+
+
+# --- Dosage -----------------------------------------------------------------
+
+_NOMBRE = r"(?:\d{1,3} 000|\d[\dO]*(?:[.,][\dO]+)?)"
+_UNITE = r"(?:m[gq]|[µμu]g|mcg|g|ml|U\.?I\.?|mmol|%)"
+_DOSAGE = re.compile(
+    rf"(?<![A-Za-z0-9?.,/])(?P<n1>{_NOMBRE})\s?(?P<u1>{_UNITE})"
+    rf"(?:\s?/\s?(?P<n2>{_NOMBRE})?\s?(?P<u2>{_UNITE}))?(?![A-Za-z0-9?])",
+    re.I,
+)
+_UNITES = {"mq": "mg", "ug": "µg", "μg": "µg", "mcg": "µg", "ui": "UI", "u.i.": "UI"}
+
+
+def _nombre(texte: str) -> str | None:
+    texte = texte.upper().replace("O", "0").replace(" ", "").replace(".", ",")
+    # « 05 mg » est sans doute « 0,5 mg » dont la virgule est perdue : on refuse.
+    if re.match(r"0\d", texte) or not float(texte.replace(",", ".")):
+        return None
+    return texte
+
+
+def _lire_dosage(m: re.Match) -> str | None:
+    def unite(brute: str) -> str:
+        return _UNITES.get(brute.lower(), brute.lower())
+
+    n1 = _nombre(m["n1"])
+    if n1 is None:
+        return None
+    resultat = f"{n1} {unite(m['u1'])}"
+    if m["u2"]:
+        n2 = _nombre(m["n2"]) if m["n2"] else ""
+        if n2 is None:
+            return None
+        resultat += "/" + f"{n2} {unite(m['u2'])}".strip()
+    return resultat
+
+
+def normaliser_dosage(texte: str) -> str | None:
+    m = _DOSAGE.fullmatch(texte.strip())
+    return _lire_dosage(m) if m else None
+
+
+def extraire_dosage(texte: str, confiances: list[float]):
+    # Priorité : concentration ou association (mg/ml), puis masse ou %,
+    # puis volume seul (souvent la contenance de l'ampoule).
+    groupes: tuple[list, list, list] = ([], [], [])
+    for m in _DOSAGE.finditer(texte):
+        valeur = _lire_dosage(m)
+        if valeur is None:
+            continue
+        rang = 0 if m["u2"] else (2 if m["u1"].lower() == "ml" else 1)
+        groupes[rang].append((valeur, min(confiances[m.start() : m.end()])))
+    for groupe in groupes:
+        if groupe:
+            return _voter(groupe)
+    return None, 0.0
+
+
+# --- Nom --------------------------------------------------------------------
+
+_MOTS_EXCLUS = set(
+    "LOT EXP PER FAB MFG BATCH COMPRIME COMPRIMES GELULE GELULES SOLUTION "
+    "INJECTABLE AMPOULE VOIE ORALE PELLICULE SECABLE LABORATOIRE LABORATOIRES "
+    "POUR PERFUSION BUVABLE IV IM SC DATE".split()
+)
+SCORE_NOM = 85
+ECART_NOM = 8
+
+
+def extraire_nom(lignes: list[Ligne], noms_connus: list[str] | None = None):
+    """Avec une liste : nom le plus proche, s'il est net. Sans : heuristique."""
+    candidats = []
+    for ligne in lignes:
+        for m in re.finditer(r"[^\W\d_]{4,}(?:[ \-][^\W\d_]{4,})*", ligne.texte):
+            mots = re.split(r"[ \-]", sans_accents(m[0]).upper())
+            if any(mot in _MOTS_EXCLUS for mot in mots):
+                continue
+            confiances = ligne.confiances[m.start() : m.end()]
+            candidats.append((m[0].upper(), sum(confiances) / len(confiances)))
+    if not candidats:
+        return None, 0.0
+
+    if noms_connus:
+        scores = []
+        for nom in noms_connus:
+            cible = sans_accents(nom).upper()
+            scores.append(
+                max(
+                    (fuzz.ratio(sans_accents(t), cible) / 100 * c,
+                     fuzz.ratio(sans_accents(t), cible), nom)
+                    for t, c in candidats
+                )
+            )  # fmt: skip
+        scores.sort(key=lambda s: s[1], reverse=True)
+        confiance, score, nom = scores[0]
+        # Deux noms connus trop proches : ne pas trancher.
+        if score < SCORE_NOM or (
+            len(scores) > 1 and score - scores[1][1] < ECART_NOM
+        ):
+            return None, 0.0
+        return nom, confiance
+
+    nom, confiance = max(candidats, key=lambda c: len(c[0]) * c[1])
+    return nom, confiance * DECOTE_SANS_ETIQUETTE
+
+
+# --- Entrée principale ------------------------------------------------------
+
+
+def extraire(lignes: list[Ligne], noms_connus: list[str] | None = None) -> Champs:
+    texte = "\n".join(ligne.texte for ligne in lignes)
+    confiances: list[float] = []
+    for ligne in lignes:
+        confiances += [*ligne.confiances, 1.0]  # 1.0 pour le saut de ligne
+
+    resultat = Champs()
+    for champ, (valeur, confiance) in {
+        "nom": extraire_nom(lignes, noms_connus),
+        "dosage": extraire_dosage(texte, confiances),
+        "lot": extraire_lot(texte, confiances),
+        "peremption": extraire_peremption(texte, confiances),
+    }.items():
+        setattr(resultat, champ, valeur)
+        resultat.confiances[champ] = round(confiance, 3)
+    return resultat

@@ -1,0 +1,14 @@
+# PyTorch en version CPU (évite plusieurs Go de bibliothèques CUDA).
+# Avec un GPU NVIDIA, supprimer la ligne suivante.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+numpy>=1.24
+opencv-python-headless>=4.8
+rapidfuzz>=3.0
+easyocr>=1.7
+pytesseract>=0.3.10
+pytest>=7.0
+
+# Tesseract demande aussi le programme système :
+#   sudo apt install tesseract-ocr tesseract-ocr-fra
+# PaddleOCR (optionnel) : voir requirements-paddle.txt
