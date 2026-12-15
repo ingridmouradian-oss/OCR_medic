@@ -21,7 +21,9 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
 | Suivi des quantités (nombre d'unités déjà préparées par ligne) | À faire |
-| Pôles `optique`, `mecanique` | À faire |
+| Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
+| Programme d'exemple OpenRB-150 (`optique/poste_openrb`) | Écrit, **ni compilé ni essayé sur la carte** |
+| Pôles `optique`, `mecanique` (montage) | À faire |
 
 ## Installation
 
@@ -51,6 +53,32 @@ un compte et l'une de ces deux connexions :
 Ne jamais écrire la clé dans le code.
 
 Pour essayer PaddleOCR : `pip install -r requirements-paddle.txt`
+
+### Matériel : faire tourner le poste sous Windows
+
+WSL ne voit pas directement les webcams ni les ports USB. Deux solutions :
+- **usbipd-win** : il « prête » un périphérique USB à WSL. Cela marche bien pour la
+  carte (port série `/dev/ttyACM0`). En revanche, le noyau WSL fourni par Microsoft n'a
+  pas les pilotes des webcams : il faudrait recompiler le noyau.
+- **Python directement sous Windows (choisi, le plus simple)** : Windows voit les
+  webcams (OpenCV, via DirectShow) et le port série (`COM5`...) sans rien configurer.
+
+Le code est le même sous Windows et sous WSL. On développe et on teste en simulation
+sous WSL, et on lance le poste réel sous Windows. Dans PowerShell, avec Python 3.10 ou
+plus récent installé depuis python.org :
+
+```powershell
+git clone <adresse du dépôt> C:\OCR_medic
+cd C:\OCR_medic
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Copier aussi `data\CIS_bdpm.txt`. Le dépôt doit être cloné sur le disque Windows :
+un environnement Python posé dans le dossier WSL (`\\wsl$\...`) serait très lent.
+Le numéro du port de la carte se lit dans le Gestionnaire de périphériques, sous
+« Ports (COM et LPT) ».
 
 ## Utilisation
 
@@ -102,6 +130,50 @@ Extrait de la sortie (photos de l'Actisoufre, le 15/12/2026) :
 Chaque contrôle est ajouté à `data/tracabilite.csv`. Ce fichier contient des
 identifiants de patients : il n'est pas versionné et ne doit pas être partagé.
 
+### Poste de contrôle (carte, caméras, tri)
+
+Le poste tourne en boucle :
+1. il attend `OBJET` de la carte OpenRB-150 ;
+2. il prend une image par caméra, rangée dans `data/captures/<horodatage>/` ;
+3. il lit les images, vérifie le médicament contre la liste du patient et écrit la
+   traçabilité ;
+4. il répond `C` seulement si le médicament est CONFORME, sinon `V`.
+
+La carte bascule alors la plaque et renvoie `PRET`. Le protocole est décrit dans
+[docs/protocole_serie.md](docs/protocole_serie.md).
+
+```bash
+# Poste réel (sous Windows) : carte sur COM5, caméra du dessus 0, du dessous 1
+python -m poste --patient ia_integration/donnees/patients/P003.json --port COM5 --cameras 0 1
+
+# Simulation complète : Entrée = objet, images prises dans un dossier
+python -m poste --patient ia_integration/donnees/patients/P003.json --simulation-carte --images data/photos
+```
+
+| Option | Effet |
+|---|---|
+| `--port`, `--vitesse` | Port série de la carte (`COM5`, `/dev/ttyACM0`), débit (115200) |
+| `--cameras 0 1` | Indices OpenCV des caméras, une image par caméra |
+| `--largeur`, `--hauteur` | Résolution demandée (1920 × 1080) |
+| `--stabilisation` | Attente avant la prise de vue (0,5 s) |
+| `--simulation-carte` | Sans carte : la touche Entrée remplace `OBJET` |
+| `--images dossier/` | Sans caméra : un sous-dossier par objet (ou une image par objet) |
+| `--delai-analyse` | Au-delà, réponse `V` (90 s) |
+| `--delai-pret` | Attente maximale de `PRET` (30 s) |
+| `--cycles N` | S'arrêter après N objets |
+
+**Sécurité.**
+- La réponse est `V` dans tous les cas autres que CONFORME : NON_CONFORME,
+  A_VERIFIER, erreur de caméra ou de lecture, délai dépassé.
+- La traçabilité est écrite avant la réponse. Si elle ne peut pas l'être, la réponse
+  est `V`.
+- EasyOCR est chargé une seule fois, au démarrage.
+
+Un exemple de programme pour la carte (tapis, barrière infrarouge, bascule avec rampe
+douce) est dans [optique/poste_openrb/poste_openrb.ino](optique/poste_openrb/poste_openrb.ino).
+Il suppose les Dynamixel 1 (tapis lent), 2 (tapis rapide) et 3 (bascule), ainsi que
+la barrière sur la broche 2. Ces réglages sont à adapter en tête du fichier.
+
 ### Lire seulement le texte (`vision_ocr`)
 
 ```bash
@@ -151,7 +223,8 @@ en priorité.
 pytest
 ```
 
-220 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR ni l'API Anthropic.
+239 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+(faux port série).
 
 ## Comment la décision est prise
 
@@ -387,10 +460,16 @@ ia_integration/             Pôle IA et intégration : de la lecture à la déci
   app.py                    Interface Streamlit
   evaluer.py                Évaluation de la chaîne complète
   donnees/                  Référentiel d'exemple, patients fictifs
-optique/                    Pôle optique (à venir)
+poste/                      Poste de contrôle : boucle carte -> caméras -> décision
+  protocole.py              Dialogue série avec la carte (et simulation clavier)
+  cameras.py                Webcams OpenCV (et simulation par dossier d'images)
+  poste.py                  Boucle de tri et commande python -m poste
+optique/                    Pôle optique
+  poste_openrb/             Programme d'exemple pour l'OpenRB-150 (Arduino)
 mecanique/                  Pôle mécanique (à venir)
 data/                       Photos, journal, lectures : ignorés par git sauf data/exemples/
   ouvert/                   Données ouvertes téléchargées (Italian OTC medicines)
 docs/format_json.md         Format des JSON échangés entre les pôles
+docs/protocole_serie.md     Protocole série entre la carte et le PC
 tests/                      Tests automatiques
 ```
