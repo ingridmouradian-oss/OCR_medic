@@ -97,5 +97,30 @@ sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
 | `LOT_ILLISIBLE` | A_VERIFIER | Lot non lu : traçabilité impossible. |
 | `DESACCORD_VUES` | A_VERIFIER | Deux photos du même médicament donnent un lot, une péremption ou une dose différents. |
 | `CONFIANCE_FAIBLE` | A_VERIFIER | Champ lu avec une confiance inférieure à 0,5. |
+| `UNITE_EN_TROP` | A_VERIFIER | Unité conforme, mais la ligne de la liste est déjà complète. |
+| `DEJA_COMPTE` | A_VERIFIER | Les mêmes photos ont déjà servi dans cette préparation (interface). |
+| `QUANTITE_INCONNUE` | A_VERIFIER | `quantite` absente de la liste, ou pas un entier d'au moins 1. |
+| `PREPARATION_INDISPONIBLE` | A_VERIFIER | Compteur illisible ou impossible à enregistrer. |
 | `LECTURE_IA_SEULE` | A_VERIFIER | Valeur lue seulement par l'IA de secours. |
 | `DESACCORD_OCR_IA` | A_VERIFIER | L'OCR et l'IA de secours ne lisent pas la même chose. |
+
+Une unité comptée (ou en trop) ajoute à la décision
+`"compteur": {"nom": "Actisoufre", "valide": 1, "attendu": 2}`.
+
+## État d'une préparation (`data/preparations/<patient>.json`)
+
+```json
+{
+  "version": "1.0",
+  "patient_id": "P001",
+  "debut": "2026-12-15T10:00:00+01:00",
+  "maj": "2026-12-15T10:42:00+01:00",
+  "lignes": [
+    {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "attendu": 2, "valide": 1, "en_trop": 0}
+  ],
+  "empreintes": ["... empreintes SHA-256 des fichiers déjà comptés (interface) ..."]
+}
+```
+
+`attendu` vaut `null` si la quantité n'est pas connue. Ce fichier est géré par
+`ia_integration/preparation.py` : ne pas le modifier à la main.

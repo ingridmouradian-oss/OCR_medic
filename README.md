@@ -20,7 +20,7 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | `ia_integration` : IA de secours (API Anthropic) | **Non retenue pour le projet** ; code présent, désactivé par défaut |
 | Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
-| Suivi des quantités (nombre d'unités déjà préparées par ligne) | À faire |
+| Suivi d'une préparation : compteur par ligne, unité en trop, bilan, reprise | Fait |
 | Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
 | Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit, **ni compilé ni essayé sur la carte** |
 | Réglage de la webcam (résolution, mise au point, exposition) | En cours : exposition trouvée, **netteté insuffisante pour lire** |
@@ -93,9 +93,10 @@ streamlit run ia_integration/app.py
 
 1. Choisir le patient.
 2. Déposer une ou plusieurs photos du **même** médicament.
-3. Lancer le contrôle.
+3. Lancer le contrôle. Les compteurs de la préparation s'affichent au-dessus.
 
-L'onglet « Historique » affiche les contrôles déjà faits. Les listes de préparation sont
+L'onglet « Bilan » résume la préparation en cours (voir
+[Suivre une préparation](#suivre-une-préparation)). L'onglet « Historique » affiche les contrôles déjà faits. Les listes de préparation sont
 des fichiers JSON dans `ia_integration/donnees/patients/` (patients fictifs). Celles de
 vrais patients vont dans `data/patients/`, qui n'est pas versionné.
 
@@ -131,13 +132,35 @@ Extrait de la sortie (photos de l'Actisoufre, le 15/12/2026) :
 Chaque contrôle est ajouté à `data/tracabilite.csv`. Ce fichier contient des
 identifiants de patients : il n'est pas versionné et ne doit pas être partagé.
 
+### Suivre une préparation
+
+L'interface et le poste de contrôle comptent les unités validées pour chaque ligne de la
+liste du patient (unités attendues / déjà validées) :
+- une unité CONFORME ajoute 1 à sa ligne ;
+- si la ligne est déjà complète, l'unité devient A_VERIFIER, avec la raison
+  `UNITE_EN_TROP` ;
+- le bilan donne les lignes complètes, les lignes incomplètes (avec ce qui manque) et les
+  unités en trop. Il est dans l'onglet « Bilan » et s'affiche à l'arrêt du poste.
+
+L'état est enregistré dans `data/preparations/<patient>.json` (non versionné) après chaque
+unité. Au redémarrage, la préparation reprend où elle en était. Pour repartir de zéro :
+bouton « Nouvelle préparation » de l'onglet « Bilan », ou option `--nouvelle-preparation`
+du poste. L'ancien état est gardé dans `data/preparations/archives/`.
+
+En cas de doute, l'unité n'est pas comptée et part à vérifier : quantité absente de la
+liste, état illisible, écriture ou traçabilité impossible. Si la liste du patient change
+en cours de route, il faut commencer une nouvelle préparation. Dans l'interface, les mêmes
+photos ne comptent qu'une fois, même après un second clic.
+
+La commande `ia_integration.controle` contrôle une unité sans la compter.
+
 ### Poste de contrôle (carte, caméras, tri)
 
 Le poste tourne en boucle :
 1. il attend `OBJET` de la carte Arduino ;
 2. il prend une image par caméra, rangée dans `data/captures/<horodatage>/` ;
-3. il lit les images, vérifie le médicament contre la liste du patient et écrit la
-   traçabilité ;
+3. il lit les images, vérifie le médicament contre la liste du patient, met à jour le
+   compteur de la ligne et écrit la traçabilité ;
 4. il répond `C` seulement si le médicament est CONFORME, sinon `V`.
 
 La carte bascule alors la plaque et renvoie `PRET`. Le protocole est décrit dans
@@ -164,6 +187,8 @@ python -m poste --patient ia_integration/donnees/patients/P003.json --simulation
 | `--delai-analyse` | Au-delà, réponse `V` (90 s) |
 | `--delai-pret` | Attente maximale de `PRET` (30 s) |
 | `--cycles N` | S'arrêter après N objets |
+| `--nouvelle-preparation` | Remet les compteurs à zéro au lieu de reprendre la préparation |
+| `--preparations dossier/` | Dossier des préparations en cours (`data/preparations/`) |
 
 **Sécurité.**
 - La réponse est `V` dans tous les cas autres que CONFORME : NON_CONFORME,
@@ -265,7 +290,7 @@ en priorité.
 pytest
 ```
 
-268 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+296 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -287,7 +312,7 @@ pytest
 | Statut | Quand |
 |---|---|
 | NON_CONFORME | Raison certaine : absent de la liste, autre dose lue clairement par l'OCR, périmé |
-| A_VERIFIER | Doute : non identifié, dose non retrouvée ou illisible, lot ou date illisible, péremption à moins de 3 mois, confiance faible, valeur lue seulement par l'IA de secours |
+| A_VERIFIER | Doute : non identifié, dose non retrouvée ou illisible, lot ou date illisible, péremption à moins de 3 mois, confiance faible, unité en trop, valeur lue seulement par l'IA de secours |
 | CONFORME | Aucune des raisons ci-dessus |
 
 La liste complète des codes de raison est dans [docs/format_json.md](docs/format_json.md).
@@ -457,8 +482,11 @@ synthétiques.
 
 ## Limites connues
 
-- **La quantité prescrite n'est pas comptée.** Chaque unité est contrôlée seule. Le
-  système ne sait pas combien d'unités ont déjà été préparées pour une ligne.
+- **Une unité A_VERIFIER acceptée ensuite à la main n'est pas comptée.** Sa ligne reste
+  incomplète dans le bilan : il n'y a pas encore de moyen de la valider dans l'interface.
+- **Le compteur compte des passages, pas des objets.** Sur le poste, la même unité
+  repassée deux fois compte deux fois. Ne pas utiliser l'interface et le poste exactement
+  en même temps pour le même patient.
 - **Le dosage n'est pas toujours connu.** La base publique n'a pas de colonne dosage :
   il est lu dans la dénomination. 2 565 médicaments sur 15 884 n'en ont pas
   (homéopathie, « SPASFON, solution injectable »...) et donnent A_VERIFIER.
@@ -496,6 +524,7 @@ ia_integration/             Pôle IA et intégration : de la lecture à la déci
   extraction.py             Doses comparables, dates de validité
   correspondance.py         Identification dans le référentiel
   verification.py           Statut et raisons
+  preparation.py            Compteurs par ligne, unité en trop, bilan, reprise
   tracabilite.py            Journal CSV des contrôles
   llm_secours.py            IA de secours (optionnelle)
   controle.py               Commande de contrôle complète

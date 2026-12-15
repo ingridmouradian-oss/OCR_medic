@@ -6,7 +6,7 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from ia_integration import controle, evaluer
+from ia_integration import controle, evaluer, preparation, tracabilite
 
 RACINE = Path(__file__).resolve().parent.parent
 PATIENT = RACINE / "ia_integration" / "donnees" / "patients" / "P001.json"
@@ -51,9 +51,37 @@ def test_evaluer(tmp_path, capsys):
     assert "nom             100 %" in sortie
 
 
-def test_interface_streamlit():
+def test_interface_streamlit(tmp_path, monkeypatch):
+    monkeypatch.setattr(preparation, "DOSSIER", tmp_path)
     app = AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
     app.run()
     assert not app.exception
     assert "P001" in app.sidebar.selectbox[0].options
-    assert [t.label for t in app.tabs] == ["Contrôle", "Historique"]
+    assert [t.label for t in app.tabs] == ["Contrôle", "Bilan", "Historique"]
+
+
+def test_interface_compte_une_seule_fois_les_memes_photos(tmp_path, monkeypatch):
+    monkeypatch.setattr(preparation, "DOSSIER", tmp_path)
+    monkeypatch.setattr(tracabilite.enregistrer, "__defaults__", (tmp_path / "journal.csv",))
+    app = AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
+    app.run()
+    app.sidebar.selectbox[0].select("P001").run()
+
+    def controler(lot):
+        contenu = json.dumps(LECTURE | {"lot": lot}).encode()
+        app.file_uploader[1].upload("lecture.json", contenu, "application/json").run()
+        app.button[0].click().run()
+        assert not app.exception
+
+    def etat():
+        return json.loads((tmp_path / "P001.json").read_text(encoding="utf-8"))["lignes"][0]
+
+    controler("A1234")
+    assert (etat()["valide"], etat()["en_trop"]) == (1, 0)
+    app.button[0].click().run()  # second clic, mêmes fichiers
+    assert (etat()["valide"], etat()["en_trop"]) == (1, 0)
+    assert any("DEJA_COMPTE" in m.value for m in app.markdown)
+    controler("B5678")  # une autre unité : la liste n'en prévoit qu'une
+    assert (etat()["valide"], etat()["en_trop"]) == (1, 1)
+    assert any("UNITE_EN_TROP" in m.value for m in app.markdown)
+    assert any(s.value == "Unités en trop (1)" for s in app.subheader)

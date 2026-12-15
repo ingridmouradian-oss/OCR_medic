@@ -69,6 +69,7 @@ class Poste:
         delai_analyse: float = 90.0,
         delai_pret: float = 30.0,
         afficher: Callable[[str], None] = print,
+        preparation=None,
     ):
         self.carte = carte
         self.cameras = cameras
@@ -79,6 +80,7 @@ class Poste:
         self.delai_analyse = delai_analyse
         self.delai_pret = delai_pret
         self.afficher = afficher
+        self.preparation = preparation  # compteur par ligne (None : pas de suivi)
         self._executeur = ThreadPoolExecutor(max_workers=1)
         self._en_retard = None  # analyse qui a dépassé son délai et tourne encore
 
@@ -105,6 +107,10 @@ class Poste:
         try:
             images = self.cameras.capturer(dossier)
             decision = self._analyser(images)
+            # Ici et non dans le fil d'analyse : une analyse hors délai ne doit
+            # pas être comptée.
+            if self.preparation is not None:
+                decision = self.preparation.compter(decision)
             statut = decision.get("statut")
             detail = "; ".join(r["message"] for r in decision.get("raisons", []))
         except DelaiDepasse:
@@ -121,8 +127,24 @@ class Poste:
             enregistrer(decision, self.journal)
         except Exception as e:
             code, detail = A_VERIFIER, f"{detail} ; traçabilité impossible : {e}"
-        self.carte.envoyer(code)
+            self._annuler_comptage(decision)
+        try:
+            self.carte.envoyer(code)
+        except Exception:  # la carte n'a pas accepté l'unité : ne pas la compter
+            self._annuler_comptage(decision)
+            raise
+        compteur = decision.get("compteur")
+        if code == CONFORME and compteur:
+            detail = f"{compteur['nom']} {compteur['valide']}/{compteur['attendu']}"
         return Resultat(code, statut, detail, dossier)
+
+    def _annuler_comptage(self, decision: dict) -> None:
+        if not decision.get("compteur"):  # cet objet n'a pas été compté
+            return
+        try:
+            self.preparation.annuler()
+        except Exception as e:
+            self.afficher(f"Attention : compteur à contrôler à la main ({e})")
 
     def tourner(self, cycles: int | None = None) -> int:
         """Boucle principale. Renvoie le nombre d'objets traités."""
@@ -178,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--referentiel", type=Path)
     p.add_argument("--journal", type=Path, default=JOURNAL)
     p.add_argument("--captures", type=Path, default=CAPTURES)
+    p.add_argument("--preparations", type=Path, help="dossier des préparations en cours")
+    p.add_argument("--nouvelle-preparation", action="store_true",
+                   help="repart de zéro au lieu de reprendre la préparation en cours")  # fmt: skip
     p.add_argument("--delai-analyse", type=float, default=90.0,
                    help="au-delà, réponse V (défaut 90 s)")  # fmt: skip
     p.add_argument("--delai-pret", type=float, default=30.0)
@@ -186,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.simulation_carte and not a.port:
         p.error("donner --port, ou --simulation-carte")
 
+    from ia_integration.preparation import Preparation, nouvelle_preparation, texte_bilan
     from ia_integration.referentiel import charger_referentiel
     from ia_integration.verification import charger_prescription
     from vision_ocr.ocr import MoteurIndisponible, creer_moteur
@@ -193,6 +219,8 @@ def main(argv: list[str] | None = None) -> int:
     carte = cameras = None
     try:
         prescription = charger_prescription(a.patient)
+        ouvrir = nouvelle_preparation if a.nouvelle_preparation else Preparation
+        preparation = ouvrir(prescription, a.preparations)
         referentiel = charger_referentiel(a.referentiel)
         print(f"Chargement du moteur OCR ({a.moteur})...")
         moteur = creer_moteur(a.moteur)  # une seule fois, avant le premier objet
@@ -210,12 +238,16 @@ def main(argv: list[str] | None = None) -> int:
     poste = Poste(
         carte, cameras, creer_controleur(prescription, referentiel, moteur),
         prescription["patient_id"], a.journal, a.captures, a.delai_analyse, a.delai_pret,
+        preparation=preparation,
     )  # fmt: skip
     print(f"Poste prêt (patient {prescription['patient_id']}). Ctrl+C pour arrêter.")
+    if preparation.reprise:
+        print("Reprise de la préparation en cours.\n" + texte_bilan(preparation.bilan()))
     try:
         poste.tourner(a.cycles)
     except KeyboardInterrupt:
         print("\nArrêt demandé.")
     finally:
         poste.fermer()
+        print(texte_bilan(preparation.bilan()))
     return 0
