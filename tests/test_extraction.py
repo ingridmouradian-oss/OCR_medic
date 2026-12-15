@@ -33,6 +33,23 @@ def champs(*textes, noms=None):
         ("FAB 05/2024", None),
         ("EXP ??? FAB 05/2024", None),
         ("EXP 05/2027\nEXP 08/2027", None),  # contradiction
+        # Étiquette EXP abîmée, date collée (plaquettes réelles)
+        ("EX8.092025", "2025-09"),
+        ("EX8 092025", "2025-09"),
+        ("EXR: 09/2025", "2025-09"),
+        ("ÈXP 092025", "2025-09"),
+        ("EXP.092025", "2025-09"),
+        ("EXP; 09 2025", "2025-09"),
+        ("EXP 132025", None),
+        ("EXP 0920255", None),
+        ("EXP 09202?", None),
+        ("EX8 ??? 05/2027", None),  # étiquette sans date lisible juste après
+        ("EX8092025", None),  # 8 de l'étiquette ou de la date ?
+        ("6XP810 2023", None),
+        ("EXg 102823", None),
+        ("102028", None),  # six chiffres sans étiquette : peut-être un code
+        ("LOT 102028", None),
+        ("FAB 092024", None),
     ],
 )
 def test_peremption(texte, attendu):
@@ -58,6 +75,40 @@ def test_peremption(texte, attendu):
         ("LOT A1?34", None),
         ("LOT A1234\nLOT B9999", None),
         ("LOT A1234\nLOT A1234\nLOT A1Z34", "A1234"),  # plaquette répétée
+        # Étiquette LOT abîmée (plaquettes réelles)
+        ('"OT; NM2573', "NM2573"),
+        ("fOT: NM2573", "NM2573"),
+        ("1OT NM2573", "NM2573"),
+        ("L0T; NM2573", "NM2573"),
+        ('"OT; NM2573\nEX8.092025', "NM2573"),
+        ("LoT +86846\n6XP810 2023", None),  # « LU6846 » mal lu
+        ("OT NM2573", None),  # « OT » sans ponctuation : fin d'un autre mot ?
+        ("MOT: NM2573", None),
+        ("OT; N25", None),  # trop court, sans doute tronqué
+        ("OT; 092025", None),
+        ("OT; NM25?3", None),
+        ("LOT EX8 092025", None),  # EXP mal lu, pas un lot
+        ("LOT EXP092025", None),
+        ("LOT\n6XP810 2023", None),
+        # Lot sans étiquette, juste après la date
+        ("02 2027 F30123", "F30123"),
+        ("EXP\n02 2027 F30123", "F30123"),
+        ("EXP 02/2027 23B456", "23B456"),
+        ("02 2027 R", None),  # Valium réel : lot tronqué
+        ("02 2027 F30", None),
+        ("02 2027 F30 123", None),
+        ("02 2027 F30?23", None),
+        ("02 2027 230123", None),  # que des chiffres : lot ou autre code ?
+        ("02 2027\nF30123", None),  # pas sur la même ligne
+        ("02 2027 F30123 BTE30", None),
+        ("02 2027 CIS66047164", None),
+        ("02 2027 EX8123", None),
+        ("02 2027 10MG500", None),
+        ("12 26 F30123", None),  # date elle-même ambiguë
+        ("FAB 02/2024 F30123\nEXP 02/2027", None),
+        ("LOT ???\n02 2027 F30123", None),  # étiquette LOT illisible ailleurs
+        ("02 2027 F30123\n02 2027 F30128", None),
+        ("LOT A1234\n02 2027 F30123", "A1234"),
     ],
 )
 def test_lot(texte, attendu):
@@ -141,3 +192,14 @@ def test_dosages_sans_doublon():
 def test_vide():
     r = extraire([])
     assert (r.nom, r.dosage, r.lot, r.peremption) == (None,) * 4
+
+
+def test_lot_sans_etiquette_est_moins_sur():
+    c = champs("02 2027 F30123")
+    assert c.peremption == "2027-02" and c.confiances["lot"] == 0.6
+    assert champs("LOT F30123").confiances["lot"] == 1.0
+
+
+def test_plaquette_reelle():
+    c = champs("ordonnance", "respecteke", '"OT; NM2573', "EX8.092025")
+    assert (c.lot, c.peremption) == ("NM2573", "2025-09")

@@ -96,9 +96,10 @@ _DATE = re.compile(
     + ")"
     + _FIN
 )
+# « EXP » est souvent lu « EX8 », « EXR » ou « ÈXP ».
 _ETIQUETTE_EXP = re.compile(
-    r"(?<![A-Za-z])(?:EXP(?:IRY|IRE|\.?\s*DATE)?|P[EÉ]R(?:EMPTION)?|"
-    r"UT(?:ILISER)?\.?\s*AV(?:ANT)?|USE\s*BY)(?![A-Za-z])[\s.:]*",
+    r"(?<![A-Za-z])(?:EXP(?:IRY|IRE|\.?\s*DATE)?|[EÉÈÊ]X[PR8]|P[EÉ]R(?:EMPTION)?|"
+    r"UT(?:ILISER)?\.?\s*AV(?:ANT)?|USE\s*BY)(?![A-Za-z])[\s.:;]*",
     re.I,
 )
 _ETIQUETTE_FAB = re.compile(r"(?<![A-Za-z])(?:FAB|MFG|MFD|MAN)[A-Z]*[\s.:]*$", re.I)
@@ -141,15 +142,23 @@ def normaliser_date(texte: str) -> str | None:
     return _lire_date(m) if m else None
 
 
-def extraire_peremption(texte: str, confiances: list[float]):
-    etiquetees, autres = [], []
+def _dates(texte: str):
+    """Dates valides du texte. Après un faux départ (« EXP 02 » lu comme un mois
+    en lettres), la recherche reprend au caractère suivant."""
     position = 0
     while m := _DATE.search(texte, position):
         valeur = _lire_date(m)
-        if valeur is None:
-            position = m.start() + 1
-            continue
-        position = m.end()
+        position = m.end() if valeur else m.start() + 1
+        if valeur:
+            yield m, valeur
+
+
+def extraire_peremption(texte: str, confiances: list[float]):
+    etiquetees, autres = [], []
+    # « EXP.092025 » : la ponctuation de l'étiquette ne fait pas partie de la
+    # date. Même longueur, pour garder les confiances alignées.
+    texte = _ETIQUETTE_EXP.sub(lambda m: re.sub(r"[.:;]", " ", m[0]), texte)
+    for m, valeur in _dates(texte):
         avant = texte[: m.start()]
         if _ETIQUETTE_FAB.search(avant):
             continue
@@ -164,7 +173,8 @@ def extraire_peremption(texte: str, confiances: list[float]):
             not entre.strip() or re.fullmatch(r"[A-Z0-9\-]{3,15}\s+", entre)
         ):
             etiquetees.append((valeur, confiance))
-        elif not re.fullmatch(r"\S{1,2}\s+\S{2}", m[0]):  # « 12 26 » : trop ambigu
+        # Sans étiquette, « 12 26 » et « 102028 » (un code ?) sont trop ambigus.
+        elif not m["cm"] and not re.fullmatch(r"\S{1,2}\s+\S{2}", m[0]):
             autres.append((valeur, confiance * DECOTE_SANS_ETIQUETTE))
     if etiquetees:
         return _voter(etiquetees)
@@ -176,27 +186,72 @@ def extraire_peremption(texte: str, confiances: list[float]):
 
 # --- Lot --------------------------------------------------------------------
 
+_VALEUR_LOT = (
+    r"(?P<lot>[A-Z]{1,3} [0-9]{2,10}|[A-Z0-9][A-Z0-9\-/]{2,14})(?![A-Z0-9?]|[/.\-][0-9])"
+)
 _LOT = re.compile(
     r"(?<![A-Za-z0-9])(?:L[O0?]T|BATCH|L(?=\s*[.:]))"
-    r"\s*(?:N\s*[°ºo]\.?)?[\s.:\-]*"
-    r"(?:(?:EXP|PER)\b[\s.:/]*)?"
-    r"(?P<lot>[A-Z]{1,3} [0-9]{2,10}|[A-Z0-9][A-Z0-9\-/]{2,14})(?![A-Z0-9?]|[/.\-][0-9])",
+    r"\s*(?:N\s*[°ºo]\.?)?[\s.:;\-]*"
+    r"(?:(?:EXP|PER)\b[\s.:/]*)?" + _VALEUR_LOT,
     re.I,
 )
+# « LOT » dont le L est mal lu (« 1OT ») ou perdu (« OT; »). Dans ce second cas,
+# la ponctuation est exigée : « OT » seul peut être la fin d'un autre mot.
+_ETIQUETTE_LOT_ABIMEE = r"(?<![A-Za-z0-9])(?:[1I|]OT(?![A-Za-z])|[F\[]?OT(?=[ \t]*[:;]))"
+_LOT_ABIME = re.compile(_ETIQUETTE_LOT_ABIMEE + r"[ \t.:;\-]*" + _VALEUR_LOT, re.I)
+_ETIQUETTE_LOT = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:L[O0?]T|BATCH)(?![A-Za-z])|L(?=\s*[.:]))|" + _ETIQUETTE_LOT_ABIMEE,
+    re.I,
+)
+# Étiquette EXP bien ou mal lue au début d'une valeur : « LOT EX8 092025 ».
+_DEBUT_EXP = re.compile(r"[E6]X[PR8]")
+
+# Lot imprimé sans étiquette, seul après la date : « 02 2027 F30123 ». Forme
+# stricte (lettres et chiffres, au moins 5 caractères, en capitales) : une lettre
+# isolée (« 02 2027 R ») est un lot tronqué.
+_LOT_APRES_DATE = re.compile(
+    r"[ \t]+(?!CI[PS]|EAN|REF|AMM|FAB|MF[GD]|MAN)"
+    r"(?P<lot>[A-Z]{1,3}[0-9]{4,10}|[0-9]{1,3}(?!M?G|ML|U[GI])[A-Z]{1,2}[0-9]{3,8})[ \t]*(?=\n|$)"
+)
+
+
+def _lot_plausible(texte: str, m: re.Match) -> bool:
+    valeur = m["lot"].upper()
+    return bool(
+        re.search(r"\d", valeur)
+        and not _DEBUT_EXP.match(valeur)
+        and not _DATE.match(texte, m.start("lot"))
+        and not _DOSAGE.match(texte[m.start("lot") :])
+    )
+
+
+def _lots_apres_date(texte: str, confiances: list[float]) -> list[tuple[str, float]]:
+    """Lots sans étiquette, juste après la date retenue comme péremption."""
+    peremption, _ = extraire_peremption(texte, confiances)
+    candidats = []
+    for d, valeur in _dates(texte):
+        if valeur != peremption or _ETIQUETTE_FAB.search(texte[: d.start()]):
+            continue
+        m = _LOT_APRES_DATE.match(texte, d.end())
+        if m and _lot_plausible(texte, m):
+            confiance = min(confiances[d.start() : m.end("lot")])
+            candidats.append((m["lot"], confiance * DECOTE_SANS_ETIQUETTE))
+    return candidats
 
 
 def extraire_lot(texte: str, confiances: list[float]):
     candidats = []
-    for m in _LOT.finditer(texte):
-        valeur = m["lot"].upper().rstrip("-/")
-        reste = texte[m.start("lot") :]
-        if (
-            not re.search(r"\d", valeur)
-            or _DATE.match(texte, m.start("lot"))
-            or _DOSAGE.match(reste)
-        ):
-            continue
-        candidats.append((valeur, min(confiances[m.start("lot") : m.end("lot")])))
+    for motif in (_LOT, _LOT_ABIME):
+        for m in motif.finditer(texte):
+            valeur = m["lot"].upper().rstrip("-/")
+            # Étiquette abîmée : la valeur doit clairement ressembler à un lot.
+            if motif is _LOT_ABIME and (len(valeur) < 5 or len(re.findall(r"\d", valeur)) < 3):
+                continue
+            if _lot_plausible(texte, m):
+                candidats.append((valeur, min(confiances[m.start("lot") : m.end("lot")])))
+    # Une étiquette LOT sans valeur lisible : ne pas prendre un autre code.
+    if not candidats and not _ETIQUETTE_LOT.search(texte):
+        candidats = _lots_apres_date(texte, confiances)
     return _voter(candidats)
 
 

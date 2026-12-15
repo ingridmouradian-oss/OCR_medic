@@ -290,7 +290,7 @@ en priorité.
 pytest
 ```
 
-296 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+346 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -399,6 +399,32 @@ Corrections :
 Il faut de meilleures photos de plaquettes : éclairage rasant (pôle optique) et
 plusieurs vues fusionnées.
 
+### Lots et dates mal étiquetés
+
+Le 15/12/2026, les règles de lecture du lot et de la péremption ont été complétées à
+partir de textes réellement lus par l'OCR :
+- **Étiquettes abîmées :** `OT;`, `fOT:`, `1OT`, `L0T` valent « LOT » ; `EX8`, `EXR`, `ÈXP`
+  valent « EXP ».
+- **Date collée :** `092025` est lu 09/2025, seulement après une étiquette de péremption.
+  Sans étiquette, six chiffres peuvent être un code : ils sont maintenant ignorés.
+- **Lot sans le mot LOT :** `02 2027 F30123` donne le lot F30123, avec une confiance
+  réduite. Il doit suivre la date de péremption sur la même ligne, terminer la ligne et
+  mélanger lettres et chiffres (au moins 5 caractères). `02 2027 R` (lot coupé sur la
+  photo du Valium) ne donne rien.
+
+Évaluation sur `data/verite_images.csv` (6 médicaments, EasyOCR, base publique complète) :
+
+| Version | Nom | Dosage | Lot | Péremption | Statut | Valeurs fausses |
+|---|---|---|---|---|---|---|
+| Avant | 2/6 | 2/6 | 4/6 | 5/6 | 5/6 | **0** |
+| Après | 2/6 | 2/6 | **5/6** | 5/6 | 5/6 | **0** |
+
+Le lot gagné est celui de la Rosuvastatine 5 mg (NM2573, lu `fOT: NM2573`). Il manque
+encore la Rosuvastatine 10 mg : `LoT +86846` et `6XP810 2023` sont trop abîmés pour être
+lus sans deviner. Aucune des 6 photos ne montre un lot complet sans étiquette : ce cas
+n'est vérifié que par des tests sur du texte. Le lot et la péremption absents de
+l'emballage comptent comme réussis quand le système ne renvoie rien.
+
 ### Robustesse aux angles (données ouvertes)
 
 Test du 15/12/2026 sur 3 boîtes du jeu ouvert
@@ -441,6 +467,10 @@ chargement du moteur exclu) :
 |---|---|---|---|---|
 | Avant | 48,0 s | 74,4 s (plaquette) | 5/6 | 0 |
 | Après | **19,3 s** | 27,8 s (plaquette) | 5/6 | 0 |
+
+Lors de l'évaluation suivante, le même jour, la moyenne était de 35,9 s (maximum 60,4 s)
+sans changement dans la partie OCR. Le temps varie donc beaucoup d'un lancement à l'autre ;
+la cause n'a pas été cherchée. Le délai de 90 s du poste n'est pas dépassé.
 
 Les résultats sont identiques, champ par champ. Ce qui a changé :
 - **L'orientation est cherchée sur une image réduite** (800 px de grand côté), puis
@@ -497,15 +527,15 @@ synthétiques.
   ignoré, mais deux objets entiers dans le cadre sont pris ensemble. Une ampoule
   incolore sur fond clair sera plus difficile à isoler.
 - **Le texte imprimé sur aluminium gaufré est mal lu**, même sans CLAHE.
-- **Le lot n'est reconnu que précédé du mot « LOT ».** Un lot imprimé sans ce mot (par
-  exemple juste après la date) est ignoré.
+- **Un lot sans le mot « LOT » n'est reconnu que juste après la date**, sur la même ligne,
+  et s'il mélange lettres et chiffres. Un lot tout en chiffres sans étiquette est ignoré.
 - **Un texte caché par un reflet est perdu**, sauf si une autre vue le montre.
 - **Les textes gravés ou en relief n'ont pas été testés**, alors qu'ils sont fréquents
   pour le lot et la péremption.
 - **Une valeur peut être tronquée** si le début ou la fin d'un texte n'apparaît sur
   aucune vue (`250 mg` lu `50 mg`).
-- **EasyOCR est lent sans carte graphique** : environ 20 s par médicament en moyenne,
-  près de 30 s pour une plaquette.
+- **EasyOCR est lent sans carte graphique** : de 20 à 35 s par médicament en moyenne
+  selon les lancements, jusqu'à 60 s pour une plaquette.
 
 ## Structure des dossiers
 
