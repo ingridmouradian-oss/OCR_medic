@@ -299,6 +299,36 @@ SCORE_NOM = 85
 ECART_NOM = 8
 
 
+def _mots(texte: str) -> list[str]:
+    return re.findall(r"[A-Z0-9]+", sans_accents(texte).upper())
+
+
+def _mot_lu(attendu: str, lu: str) -> bool:
+    # Un mot court (« C », « LP ») doit être lu exactement, sinon « ASPIRINA 500 »
+    # deviendrait « ASPIRINA C ».
+    if len(attendu) < 4:
+        return attendu == lu
+    return fuzz.ratio(attendu, lu) >= SCORE_NOM
+
+
+def _prolonger(nom: str, noms_connus: list[str], lignes: list[Ligne]) -> str:
+    """Préfère un nom plus long de la liste (« ASPIRINA » -> « ASPIRINA C »)
+    si tous ses mots sont lus à la suite dans une même ligne."""
+    debut = _mots(nom)
+    plus_longs = [
+        n for n in noms_connus
+        if len(m := _mots(n)) > len(debut) and m[: len(debut)] == debut
+    ]  # fmt: skip
+    for long in sorted(plus_longs, key=lambda n: len(_mots(n)), reverse=True):
+        cible = _mots(long)
+        for ligne in lignes:
+            lus = _mots(ligne.texte)
+            for i in range(len(lus) - len(cible) + 1):
+                if all(_mot_lu(a, b) for a, b in zip(cible, lus[i:])):
+                    return long
+    return nom
+
+
 def extraire_nom(lignes: list[Ligne], noms_connus: list[str] | None = None):
     """Avec une liste : nom le plus proche, s'il est net. Sans : heuristique."""
     candidats = []
@@ -330,7 +360,7 @@ def extraire_nom(lignes: list[Ligne], noms_connus: list[str] | None = None):
             len(scores) > 1 and score - scores[1][1] < ECART_NOM
         ):
             return None, 0.0
-        return nom, confiance
+        return _prolonger(nom, noms_connus, lignes), confiance
 
     nom, confiance = max(candidats, key=lambda c: len(c[0]) * c[1])
     return nom, confiance * DECOTE_SANS_ETIQUETTE

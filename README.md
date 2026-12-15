@@ -151,7 +151,7 @@ en priorité.
 pytest
 ```
 
-217 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR ni l'API Anthropic.
+220 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR ni l'API Anthropic.
 
 ## Comment la décision est prise
 
@@ -273,16 +273,49 @@ Test du 15/12/2026 sur 3 boîtes du jeu ouvert
 | ASPIRINA C | lu « ASPIRINA » | lu « ASPIRINA » | lu « ASPIRINA » |
 
 Le résultat ne dépend pas de l'angle : le recadrage et le redressement fonctionnent.
-L'erreur sur ASPIRINA C est la même à tous les angles : c'est un nom plus court de la
-liste qui est choisi. Ces images sont des maquettes nettes, pas des photos : le test
-mesure la robustesse aux angles, pas la qualité de lecture. Durée : environ 1 min 30
-par image sur CPU.
+Ces images sont des maquettes nettes, pas des photos : le test mesure la robustesse
+aux angles, pas la qualité de lecture. Durée : environ 1 min 30 par image avant
+l'accélération, environ 30 s après.
+
+**ASPIRINA C.** L'erreur est la même à tous les angles. Le « C » n'est pas une lettre
+retenue pour chercher le nom (mot trop court), et « ASPIRINA », nom plus court de la
+liste, gagnait. Désormais, un nom plus long de la liste est préféré si tous ses mots
+sont lus à la suite dans une même ligne. Un mot court (« C », « LP ») doit être lu
+exactement : « ASPIRINA 500 » ne devient pas « ASPIRINA C ». Sur l'image d'origine,
+EasyOCR lit « ASPIRINA C » et le bon nom est trouvé. Sur l'image posée sur fond gris,
+il lit « ASPIRINA @ » : le « C » est illisible et le nom court reste choisi. C'est une
+erreur de lecture, pas de règle.
 
 Pour le refaire (une fois les images téléchargées dans `data/ouvert/italian_otc/`) :
 
 ```bash
 python -m vision_ocr.tester_angles --boites 3 --angles 0 40 200
 ```
+
+### Vitesse
+
+Mesure du 15/12/2026 sur `data/verite_images.csv` (6 médicaments, EasyOCR sur CPU,
+chargement du moteur exclu) :
+
+| Version | Temps moyen par médicament | Plus long | Statut juste | Valeurs fausses |
+|---|---|---|---|---|
+| Avant | 48,0 s | 74,4 s (plaquette) | 5/6 | 0 |
+| Après | **19,3 s** | 27,8 s (plaquette) | 5/6 | 0 |
+
+Les résultats sont identiques, champ par champ. Ce qui a changé :
+- **L'orientation est cherchée sur une image réduite** (800 px de grand côté), puis
+  l'image est lue une seule fois en pleine taille (1600 px). Avant, chaque quart de
+  tour était lu en pleine taille, jusqu'à 4 fois.
+- **Arrêt dès qu'une orientation est nette** (score de qualité ≥ 30). Si aucune ne
+  l'est assez (< 10), on revient à l'ancienne méthode, en pleine taille.
+- **Chaque moteur OCR n'est chargé qu'une fois par processus.**
+
+Ce qui a été essayé et écarté :
+- **Ne tester que 0° et 180°** : la bonne lecture est à 90° ou 270° pour 4
+  médicaments sur 6 (texte perpendiculaire à l'axe des ampoules, plaquettes presque
+  carrées).
+- **Lire en moins de 1600 px** : à 1200 px, la péremption de la Rosuvastatine 5 mg
+  n'est plus lue.
 
 ### Lecture seule (`vision_ocr`)
 
@@ -328,7 +361,8 @@ synthétiques.
   pour le lot et la péremption.
 - **Une valeur peut être tronquée** si le début ou la fin d'un texte n'apparaît sur
   aucune vue (`250 mg` lu `50 mg`).
-- **EasyOCR est lent sans carte graphique** : environ 3 à 8 s par orientation essayée.
+- **EasyOCR est lent sans carte graphique** : environ 20 s par médicament en moyenne,
+  près de 30 s pour une plaquette.
 
 ## Structure des dossiers
 

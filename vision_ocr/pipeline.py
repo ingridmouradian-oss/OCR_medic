@@ -25,7 +25,7 @@ from .ocr import (
     qualite,
     regrouper_lignes,
 )
-from .pretraitement import charger, pretraiter
+from .pretraitement import agrandir, charger, pretraiter
 
 
 def en_lignes(lectures: list[Lecture]) -> list[Ligne]:
@@ -42,13 +42,44 @@ def en_lignes(lectures: list[Lecture]) -> list[Ligne]:
     return lignes
 
 
+# Orientation cherchée sur une image réduite : 4 à 10 fois plus rapide, et la
+# bonne orientation y reste nettement en tête (mesuré sur les vraies photos).
+TAILLE_ORIENTATION = 800  # grand côté, en pixels
+QUALITE_SURE = 30  # au-delà, inutile d'essayer les autres quarts de tour
+QUALITE_MIN = 10  # en deçà, l'image réduite ne suffit pas : on lit en grand
+
+
+def choisir_orientation(moteur: MoteurOCR, image: np.ndarray, premier: int = 0):
+    """Quart de tour qui donne la lecture la plus nette, sur une image réduite.
+
+    Renvoie None si aucune orientation n'est assez nette pour conclure.
+    """
+    petite = image
+    if max(image.shape[:2]) > TAILLE_ORIENTATION:
+        petite = agrandir(image, TAILLE_ORIENTATION)
+    scores = {}
+    for quart in [premier, *(q for q in (0, 2, 1, 3) if q != premier)]:
+        scores[quart] = qualite(moteur.lire(np.ascontiguousarray(np.rot90(petite, quart))))
+        if scores[quart] >= QUALITE_SURE:
+            return quart
+    meilleur = max(scores, key=scores.get)
+    return meilleur if scores[meilleur] >= QUALITE_MIN else None
+
+
 def lire_orientee(
     moteur: MoteurOCR, image: np.ndarray, premier: int = 0
 ) -> tuple[list[Ligne], int]:
-    """Lit l'image dans la bonne orientation (quarts de tour essayés au besoin).
+    """Lit l'image dans la bonne orientation.
 
-    S'arrête dès qu'une orientation donne deux champs : l'OCR est lent sur CPU.
+    L'orientation est choisie sur une image réduite, puis l'image est lue une
+    seule fois en pleine taille. Si l'image réduite ne permet pas de conclure,
+    les quarts de tour sont essayés en pleine taille (plus lent).
     """
+    quart = choisir_orientation(moteur, image, premier)
+    if quart is not None:
+        lectures = moteur.lire(np.ascontiguousarray(np.rot90(image, quart)))
+        return en_lignes(lectures), quart
+
     essais = []
     for quart in [premier, *(q for q in (0, 2, 1, 3) if q != premier)]:
         lectures = moteur.lire(np.ascontiguousarray(np.rot90(image, quart)))

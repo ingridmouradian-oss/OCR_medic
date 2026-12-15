@@ -106,6 +106,14 @@ def test_nom_trop_proche_de_deux_medicaments():
     assert champs("ZENTAROI", noms=["Zentarol", "Zentarox"]).nom is None
 
 
+def test_nom_plus_long_prefere_s_il_est_lu():
+    noms = ["Aspirina", "Aspirina C", "Zentarol"]
+    assert champs("ASPIRINA C", "20 compresse", noms=noms).nom == "Aspirina C"
+    assert champs("ASPIRINA 500 mg", noms=noms).nom == "Aspirina"
+    # « C » lu ailleurs, pas juste après le nom : on garde le nom court.
+    assert champs("ASPIRINA", "VITAMINA C", noms=noms).nom == "Aspirina"
+
+
 def test_nom_sans_liste():
     r = champs("COMPRIME", "ZENTAROL 500 mg", "LOT A1234")
     assert r.nom == "ZENTAROL"

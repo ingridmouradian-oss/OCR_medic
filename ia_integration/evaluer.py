@@ -17,6 +17,7 @@ import argparse
 import csv
 import json
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -82,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     moteur = None
+    durees = []  # temps de lecture OCR par médicament (colonne image)
     compte = {c: {"ok": 0, "manquant": 0, "faux": 0} for c in CHAMPS}
     for ligne in cas:
         base = a.csv.parent
@@ -94,7 +96,10 @@ def main(argv: list[str] | None = None) -> int:
 
                 moteur = moteur or creer_moteur(a.moteur)
                 images = [base / i.strip() for i in ligne["image"].split(";")]
+                debut = time.perf_counter()
                 lecture = analyser(images, moteur)
+                durees.append(time.perf_counter() - debut)
+                print(f"{ligne['image']} : lu en {durees[-1]:.1f} s", flush=True)
             prescription = charger_prescription(base / ligne["patient"])
         except (OSError, ValueError, KeyError) as e:
             print(f"Erreur sur la ligne {ligne} : {e}", file=sys.stderr)
@@ -115,6 +120,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{'champ':<12}{'réussite':>9}{'manquant':>10}{'faux':>6}")
     for champ, s in compte.items():
         print(f"{champ:<12}{100 * s['ok'] / len(cas):>7.0f} %{s['manquant']:>10}{s['faux']:>6}")
+    if durees:
+        print(f"Temps de lecture OCR : {sum(durees) / len(durees):.1f} s par médicament "
+              f"en moyenne (max {max(durees):.1f} s), chargement du moteur exclu")  # fmt: skip
     return 0
 
 

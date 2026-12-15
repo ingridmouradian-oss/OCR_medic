@@ -139,10 +139,17 @@ class MoteurPaddleOCR(MoteurOCR):
 MOTEURS = {m.nom: m for m in (MoteurEasyOCR, MoteurTesseract, MoteurPaddleOCR)}
 
 
+_MOTEURS_CHARGES: dict[str, MoteurOCR] = {}
+
+
 def creer_moteur(nom: str) -> MoteurOCR:
+    """Renvoie le moteur demandé, chargé une seule fois par processus
+    (EasyOCR met plusieurs secondes à charger ses modèles)."""
     if nom not in MOTEURS:
         raise ValueError(f"Moteur inconnu : {nom}. Choix : {', '.join(MOTEURS)}")
-    return MOTEURS[nom]()
+    if nom not in _MOTEURS_CHARGES:
+        _MOTEURS_CHARGES[nom] = MOTEURS[nom]()
+    return _MOTEURS_CHARGES[nom]
 
 
 def regrouper_lignes(lectures: list[Lecture]) -> list[list[Lecture]]:
