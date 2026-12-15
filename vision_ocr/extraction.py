@@ -84,7 +84,7 @@ _DEBUT, _FIN = r"(?<![A-Za-z0-9?/.\-])", r"(?![A-Za-z0-9?]|[/.\-][0-9?])"
 _DATE = re.compile(
     _DEBUT
     + "(?:"
-    + rf"(?P<j>{_C}{{2}}){_SEP}(?P<jm>{_C}{{2}}){_SEP}(?P<ja>20{_C}{{2}})"
+    + rf"(?P<j>{_C}{{2}}){_SEP}(?P<jm>{_C}{{2}}){_SEP}(?P<ja>(?:20)?{_C}{{2}})"
     + rf"|(?P<ia>20{_C}{{2}}){_SEP}(?P<im>{_C}{{2}})(?:{_SEP}(?P<ij>{_C}{{2}}))?"
     + rf"|(?P<m>{_C}{{1,2}}){_SEP}(?P<a>2[0O]{_C}{{2}}|{_C}{{2}})"
     + r"|(?P<lm>[A-Za-z]{3,9})\.?[\s/.\-]*(?P<la>20[0-9]{2}|[0-9]{2})"
@@ -176,7 +176,7 @@ _LOT = re.compile(
     r"(?<![A-Za-z0-9])(?:L[O0?]T|BATCH|L(?=\s*[.:]))"
     r"\s*(?:N\s*[°ºo]\.?)?[\s.:\-]*"
     r"(?:(?:EXP|PER)\b[\s.:/]*)?"
-    r"(?P<lot>[A-Z0-9][A-Z0-9\-/]{2,14})(?![A-Z0-9?])",
+    r"(?P<lot>[A-Z]{1,3} [0-9]{2,10}|[A-Z0-9][A-Z0-9\-/]{2,14})(?![A-Z0-9?]|[/.\-][0-9])",
     re.I,
 )
 
@@ -198,10 +198,11 @@ def extraire_lot(texte: str, confiances: list[float]):
 
 # --- Dosage -----------------------------------------------------------------
 
-_NOMBRE = r"(?:\d{1,3} 000|\d[\dO]*(?:[.,][\dO]+)?)"
+# Pas de correction O -> 0 ici : « 4.00mg » lu « 4Oomg » donnerait 400 mg.
+_NOMBRE = r"(?:\d{1,3} 000|\d+(?:[.,]\d+)?)"
 _UNITE = r"(?:m[gq]|[µμu]g|mcg|g|ml|U\.?I\.?|mmol|%)"
 _DOSAGE = re.compile(
-    rf"(?<![A-Za-z0-9?.,/])(?P<n1>{_NOMBRE})\s?(?P<u1>{_UNITE})"
+    rf"(?<![A-Za-z0-9?.,/])(?<![0-9][.,])(?P<n1>{_NOMBRE})\s?(?P<u1>{_UNITE})"
     rf"(?:\s?/\s?(?P<n2>{_NOMBRE})?\s?(?P<u2>{_UNITE}))?(?![A-Za-z0-9?])",
     re.I,
 )
@@ -209,10 +210,12 @@ _UNITES = {"mq": "mg", "ug": "µg", "μg": "µg", "mcg": "µg", "ui": "UI", "u.i
 
 
 def _nombre(texte: str) -> str | None:
-    texte = texte.upper().replace("O", "0").replace(" ", "").replace(".", ",")
+    texte = texte.replace(" ", "").replace(".", ",")
     # « 05 mg » est sans doute « 0,5 mg » dont la virgule est perdue : on refuse.
     if re.match(r"0\d", texte) or not float(texte.replace(",", ".")):
         return None
+    if "," in texte:  # « 4,00 » -> « 4 », « 0,50 » -> « 0,5 »
+        texte = texte.rstrip("0").rstrip(",")
     return texte
 
 
@@ -237,7 +240,17 @@ def normaliser_dosage(texte: str) -> str | None:
     return _lire_dosage(m) if m else None
 
 
+# Nombre suivi d'une unité commençant par m (mg, ml, mmol...), même mal lue.
+_QUANTITE_DOUTEUSE = re.compile(r"(?<![A-Za-z])\d[\dOoCQ.,]*\s?[mM][A-Za-z]?(?![A-Za-z])")
+
+
 def extraire_dosage(texte: str, confiances: list[float]):
+    # Une quantité illisible (« 4Oomg », « 50.00 mi ») peut être un autre
+    # principe actif : renvoyer le reste donnerait un dosage incomplet.
+    lisibles = {m.span() for m in _DOSAGE.finditer(texte) if _lire_dosage(m)}
+    for m in _QUANTITE_DOUTEUSE.finditer(texte):
+        if not any(a <= m.start() and m.end() <= b for a, b in lisibles):
+            return None, 0.0
     # Priorité : concentration ou association (mg/ml), puis masse ou %,
     # puis volume seul (souvent la contenance de l'ampoule).
     groupes: tuple[list, list, list] = ([], [], [])

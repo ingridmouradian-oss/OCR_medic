@@ -19,6 +19,7 @@ def champs(*textes, noms=None):
         ("EXP JUIL. 2027", "07/2027"),
         ("EXP 052027", "05/2027"),
         ("EXP 31/05/2027", "31/05/2027"),
+        ("EXP: 01/11/26", "01/11/2026"),  # JJ/MM/AA
         ("EXP O5/2O27", "05/2027"),  # O lu à la place de 0
         ("EXP\n05 2027", "05/2027"),
         ("FAB 05/2024 EXP 05/2027", "05/2027"),
@@ -46,6 +47,8 @@ def test_peremption(texte, attendu):
         ("L. 88123", "88123"),
         ("L0T:A1234", "A1234"),
         ("LOT N° A1234", "A1234"),
+        ("Lot: PA 170 EXP: 01/11/26", "PA 170"),
+        ("LOT A 05/2027", None),
         ("LOT\nA1234", "A1234"),
         ("LOT A1234 EXP 05/2027", "A1234"),
         ("LOT EXP\nA1234 05/2027", "A1234"),
@@ -71,13 +74,21 @@ def test_lot(texte, attendu):
         ("10 mg/ml", "10 mg/ml"),
         ("10 mg / 2 ml", "10 mg/2 ml"),
         ("1 g/125 mg", "1 g/125 mg"),
-        ("5O0 mq", "500 mg"),
+        ("500 mq", "500 mg"),
+        ("4.00mg", "4 mg"),
+        ("0,50 ml", "0,5 ml"),
+        ("4Oomg", None),  # « 4.00 » mal lu : surtout pas 400 mg
+        ("5O0 mg", None),
         ("10 mg\n2 ml", "10 mg"),
         ("l0 mg", None),  # « 10 » mal lu : ne pas lire « 0 » ni « 10 »
         ("05 mg", None),  # virgule sans doute perdue
         ("5? mg", None),
         ("?0 mg", None),
         ("250 mg\n50 mg", None),
+        # Deux principes actifs, dont un mal lu : ne pas renvoyer l'autre seul
+        ("sodium 4.00mg\nlevure 50.00 mi\npour 10.00 mL", None),
+        ("sodium 4Oomg\nlevure 50.COmg\npour 10.00 mL", None),
+        ("500 mg\n5 ml", "500 mg"),
     ],
 )
 def test_dosage(texte, attendu):

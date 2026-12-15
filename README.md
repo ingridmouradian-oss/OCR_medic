@@ -19,7 +19,7 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Fusion de plusieurs vues | Fait, testé sur images synthétiques |
 | Extraction des champs | Fait |
 | Pipeline et évaluation | Fait |
-| Réglages et mesures sur de vraies photos | En cours (2 photos d'une même ampoule) |
+| Réglages et mesures sur de vraies photos | En cours (3 médicaments, 6 photos) |
 | Comparaison avec la liste du patient | À faire |
 | Pôles `ia_integration`, `optique`, `mecanique` | À faire |
 
@@ -125,18 +125,23 @@ confiance de 0,99.
 
 ### Premiers essais sur de vraies photos
 
-Deux photos d'une même ampoule de Valium, lues séparément et sans liste de noms. C'est
-trop peu pour calculer un taux de réussite.
+Évaluation du 15/12/2026 avec `data/verite_reelle.csv` (fichier non versionné) et une
+liste de noms :
 
-| Champ (valeur réelle) | EasyOCR, photo 1 | EasyOCR, photo 2 | Tesseract, photos 1 et 2 |
-|---|---|---|---|
-| Nom (Valium, diazépam) | `VALIUMS` | `DIAZÉPAM` | faux (`SION`, `MLEN`) |
-| Dosage (5 mg/ml) | `2 ml` (faux : c'est le volume) | `5 mg/ml` | `null` |
-| Péremption (02/2027) | `02/2027` | `02/2027` | `02/2027` |
-| Lot (coupé sur les photos) | `null` | `null` | `null` |
+- Valium : deux photos distinctes, chacune lue seule.
+- Actisoufre : ampoule tournée, texte réparti sur 4 vues fusionnées.
 
-Sur ces photos, EasyOCR lit nettement mieux que Tesseract, à l'inverse des images
-synthétiques.
+| Moteur | Nom | Dosage | Lot | Péremption | Champs faux |
+|---|---|---|---|---|---|
+| EasyOCR | 3/3 | 1/3 | 3/3 | 3/3 | 0 |
+| Tesseract 4.1.1 | 1/3 | 0/3 | 3/3 | 3/3 | 0 |
+
+Sur l'Actisoufre, la fusion recolle bien les 4 vues : EasyOCR reconstitue « Lot: PA 170
+EXP: 01/11/26 » sur une seule ligne. Les dosages manquants sont des refus volontaires,
+car une quantité était illisible ou le médicament contient deux principes actifs.
+
+Sur de vraies photos, EasyOCR lit nettement mieux que Tesseract, à l'inverse des images
+synthétiques. Il faut cependant bien plus de photos pour comparer les moteurs.
 
 ## Fonctionnement
 
@@ -156,8 +161,11 @@ synthétiques.
 - Les textes gravés ou en relief, fréquents pour le lot et la péremption, n'ont pas été testés.
 - Si le début ou la fin d'un texte n'apparaît sur aucune vue, la valeur peut être
   tronquée (`250 mg` lu `50 mg`).
-- Deux dosages différents sur un même médicament (deux principes actifs) donnent `null`,
-  sauf s'ils sont écrits sous la forme `500 mg/30 mg`.
+- Un médicament à plusieurs principes actifs (par exemple « 4 mg » et « 50 mg pour
+  10 ml ») donne un dosage `null`, sauf si les doses sont écrites sous la forme
+  `500 mg/30 mg`.
+- Si une quantité est illisible (« 4.00mg » lu « 4Oomg »), tout le dosage est refusé :
+  mieux vaut `null` qu'un dosage incomplet ou 100 fois trop grand.
 - EasyOCR est lent sans carte graphique : environ 3 à 8 s par orientation essayée.
 
 ## Structure des dossiers
