@@ -1,6 +1,7 @@
 """Commande controle, script d'évaluation et interface Streamlit."""
 
 import csv
+import html
 import json
 import re
 from pathlib import Path
@@ -8,7 +9,17 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from ia_integration import controle, evaluer, preparation, tracabilite
+from ia_integration import (
+    config,
+    controle,
+    evaluer,
+    preparation,
+    referentiel,
+    theme,
+    tracabilite,
+    verification,
+)
+from poste import direct
 
 RACINE = Path(__file__).resolve().parent.parent
 PATIENT = RACINE / "ia_integration" / "donnees" / "patients" / "P001.json"
@@ -58,7 +69,8 @@ def test_interface_streamlit(tmp_path, monkeypatch):
     app = AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
     app.run()
     assert not app.exception
-    assert "P001" in app.sidebar.selectbox[0].options
+    app.button(key="ouvrir_P001").click().run()
+    assert not app.exception
     assert [t.label for t in app.tabs] == ["Contrôle", "À vérifier", "Bilan", "Historique"]
 
 
@@ -68,8 +80,11 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(tracabilite.enregistrer, "__defaults__", (tmp_path / "journal.csv",))
     app = AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
     app.run()
-    app.sidebar.selectbox[0].select("P001")
-    app.radio(key="source").set_value("Fichiers").run()
+    app.button(key="ouvrir_P001").click().run()
+    app.toggle(key="expert_voulu").set_value(True).run()
+    app.text_input(key="code").set_value("1234")
+    app.button(key="valider_code").click().run()
+    app.radio(key="choix_source").set_value("Fichiers").run()
     return app
 
 
@@ -91,7 +106,7 @@ def affiche(app, texte):
 
 def test_interface_compte_une_seule_fois_les_memes_photos(app, tmp_path):
     controler(app, lot="A1234")
-    assert etat(tmp_path)["lignes"][0]["valide"] == 1 and affiche(app, "✅ CONFORME")
+    assert etat(tmp_path)["lignes"][0]["valide"] == 1 and affiche(app, ">CONFORME<")
     controler(app, lot="A1234")  # mêmes fichiers
     assert affiche(app, "Ces photos ont déjà servi")
     assert etat(tmp_path)["en_attente"] == []
@@ -99,13 +114,13 @@ def test_interface_compte_une_seule_fois_les_memes_photos(app, tmp_path):
     ligne = etat(tmp_path)["lignes"][0]
     assert (ligne["valide"], ligne["en_trop"]) == (1, 1)
     assert affiche(app, "Unité en trop")
-    assert any(s.value == "Unités en trop (1)" for s in app.subheader)
+    assert affiche(app, '<small>Unités en trop</small><div class="v grand">1</div>')
 
 
 def test_interface_acceptation_a_la_main(app, tmp_path):
     controler(app, lot=None)
     id_ = etat(tmp_path)["en_attente"][0]["id"]
-    assert affiche(app, "⚠️ À VÉRIFIER") and etat(tmp_path)["lignes"][0]["valide"] == 0
+    assert affiche(app, ">À VÉRIFIER<") and etat(tmp_path)["lignes"][0]["valide"] == 0
 
     app.button(key=f"accepter_{id_}").click().run()  # sans nom ni motif
     assert any("obligatoires" in e.value for e in app.error)
@@ -120,12 +135,13 @@ def test_interface_acceptation_a_la_main(app, tmp_path):
         lignes = list(csv.DictReader(f))
     assert [l["statut"] for l in lignes] == ["A_VERIFIER", "ACCEPTE_A_LA_MAIN"]
     assert lignes[1]["lot"] == "A1234" and "Ingrid" in lignes[1]["raisons"]
+    assert "décision opérateur" in lignes[1]["raisons"]
 
 
 def test_interface_non_conforme_seulement_ecartable(app, tmp_path):
     controler(app, peremption="2020-01")
     id_ = etat(tmp_path)["en_attente"][0]["id"]
-    assert affiche(app, "⛔ NON CONFORME") and app.button(key=f"accepter_{id_}").disabled
+    assert affiche(app, ">NON CONFORME<") and app.button(key=f"accepter_{id_}").disabled
     app.text_input(key="operateur").set_value("Ingrid")
     app.text_input(key=f"motif_{id_}").set_value("périmé")
     app.button(key=f"ecarter_{id_}").click().run()
@@ -137,3 +153,125 @@ def test_chaque_raison_a_sa_phrase():
     doc = (RACINE / "docs" / "format_json.md").read_text(encoding="utf-8")
     codes = re.findall(r"^\| `([A-Z_]+)` \| (?:NON_CONFORME|A_VERIFIER)", doc, re.M)
     assert len(codes) > 15 and [c for c in codes if f'"{c}":' not in source] == []
+
+
+# --- Présentation PharmaCheck -----------------------------------------------
+
+
+def ecrans(app):
+    return "\n".join(e.value for e in [*app.markdown, *app.caption, *app.code])
+
+
+def ecrire_direct(phase, decision=None, patient="P001"):
+    direct.ecrire(None, patient, phase, decision)
+
+
+def decision_de(**champs):
+    prescription = verification.charger_prescription(PATIENT)
+    return verification.verifier(
+        LECTURE | champs, prescription, referentiel.charger_referentiel()
+    )
+
+
+@pytest.fixture
+def pharmacien(tmp_path, monkeypatch):
+    """Application dans son état de départ : mode Pharmacien, source = poste."""
+    monkeypatch.setattr(preparation, "DOSSIER", tmp_path)
+    monkeypatch.setattr(tracabilite.lire_historique, "__defaults__", (tmp_path / "journal.csv",))
+    return AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
+
+
+def test_vue_d_ensemble_de_tous_les_bacs(pharmacien, tmp_path):
+    prescription = verification.charger_prescription(PATIENT)
+    p = preparation.Preparation(prescription)
+    p.compter(decision_de())
+    p.compter(decision_de(lot=None))
+    pharmacien.run()
+    texte = ecrans(pharmacien)
+    assert all(f"Patient {b}" in texte for b in ("P001", "P002", "P003"))
+    assert "1/6" in texte and "1 à vérifier" in texte and "À commencer" in texte
+    pharmacien.button(key="ouvrir_P003").click().run()
+    assert "Patient P003" in ecrans(pharmacien)
+    pharmacien.button(key="changer").click().run()
+    assert "Tous les bacs" in ecrans(pharmacien)
+
+
+def test_direct_relit_le_dernier_controle_du_poste(pharmacien):
+    pharmacien.run()
+    pharmacien.button(key="ouvrir_P001").click().run()
+    assert "n'a encore rien envoyé" in html.unescape(ecrans(pharmacien))
+    ecrire_direct(direct.ATTENTE, decision_de())
+    pharmacien.run()
+    assert affiche(pharmacien, ">CONFORME<") and affiche(pharmacien, "A1234")
+    # Pendant l'analyse suivante, l'ancien résultat ne doit plus être visible.
+    ecrire_direct(direct.ANALYSE, decision_de())
+    pharmacien.run()
+    assert affiche(pharmacien, "Analyse en cours") and not affiche(pharmacien, ">CONFORME<")
+    # Ni celui d'un autre patient.
+    ecrire_direct(direct.ATTENTE, decision_de(), patient="P003")
+    pharmacien.run()
+    assert not affiche(pharmacien, ">CONFORME<")
+
+
+def test_mode_pharmacien_sans_donnee_technique(pharmacien):
+    prescription = verification.charger_prescription(PATIENT)
+    d = decision_de(confiance={"globale": 0.4, "lot": 0.41, "peremption": 0.9})
+    preparation.Preparation(prescription).compter(d)
+    ecrire_direct(direct.ATTENTE, d)
+    pharmacien.run()
+    pharmacien.button(key="ouvrir_P001").click().run()
+    texte = ecrans(pharmacien)
+    assert "À VÉRIFIER" in texte
+    for interdit in ("0.41", "41%", "Confiance", "Texte OCR brut", "score", "5 mg/mL"):
+        assert interdit not in texte, interdit
+    assert "Réglages" not in [t.label for t in pharmacien.tabs]
+    assert not any(r.key == "choix_source" for r in pharmacien.radio)
+
+
+def test_mode_expert_protege_et_sans_effet_sur_la_decision(pharmacien):
+    d = decision_de(lot=None)
+    ecrire_direct(direct.ATTENTE, d)
+    pharmacien.run()
+    pharmacien.button(key="ouvrir_P001").click().run()
+    pharmacien.toggle(key="expert_voulu").set_value(True).run()
+    pharmacien.text_input(key="code").set_value("0000")
+    pharmacien.button(key="valider_code").click().run()
+    assert "Texte OCR brut" not in ecrans(pharmacien)
+    assert any("incorrect" in e.value for e in pharmacien.error)
+    pharmacien.text_input(key="code").set_value("1234")
+    pharmacien.button(key="valider_code").click().run()
+    assert "Texte OCR brut" in ecrans(pharmacien) and "VALIUM" in ecrans(pharmacien)
+    assert [t.label for t in pharmacien.tabs][-1] == "Réglages"
+    assert affiche(pharmacien, ">À VÉRIFIER<")  # même statut dans les deux modes
+    assert direct.lire()["decision"] == json.loads(json.dumps(d))
+    # Revenir en Pharmacien, puis en Expert : le code est redemandé.
+    pharmacien.toggle(key="expert_voulu").set_value(False).run()
+    pharmacien.toggle(key="expert_voulu").set_value(True).run()
+    assert "Texte OCR brut" not in ecrans(pharmacien)
+
+
+def test_reglages_enregistres(app):
+    app.text_input(key="r_port").set_value("COM5")
+    app.text_input(key="r_cameras").set_value("0, 1")
+    app.button(key="r_enregistrer").click().run()
+    assert not app.exception and not app.error
+    assert (config.charger()["port"], config.charger()["cameras"]) == ("COM5", [0, 1])
+
+
+def test_texte_ocr_echappe():
+    assert "<script>" not in theme.tuile("Lot", "<script>x</script>")
+    assert "<img" not in theme.tableau(["a"], [["<img src=x>"]])
+    assert "\n" not in theme.bandeau("ok", "a\n\nb")
+
+
+def test_couleurs_seulement_dans_le_theme():
+    couleur = re.compile(r"#[0-9A-Fa-f]{6}\b|rgba?\(")
+    for fichier in (RACINE / "ia_integration").glob("*.py"):
+        if fichier.name != "theme.py":
+            assert not couleur.search(fichier.read_text(encoding="utf-8")), fichier.name
+    toml = (RACINE / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    for cle, valeur in {"primaryColor": theme.CORAIL, "backgroundColor": theme.BLANC,
+                        "secondaryBackgroundColor": theme.CORAIL_PALE,
+                        "textColor": theme.TEXTE}.items():  # fmt: skip
+        assert f'\n{cle} = "{valeur}"' in toml
+    assert theme.CORAIL not in {ton[0] for ton in theme.TONS.values()}

@@ -4,6 +4,7 @@ import json
 
 import cv2
 import numpy as np
+import pytest
 
 from vision_ocr import pipeline
 from vision_ocr.evaluer import comparer
@@ -106,3 +107,29 @@ def test_comparer():
     assert comparer("lot", None, "A1") == "manquant"
     assert comparer("lot", "A2", "A1") == "faux"
     assert comparer("lot", "A2", "") == "faux"
+
+
+@pytest.mark.parametrize("quart", [0, 1, 2, 3])
+def test_zones_replacees_sur_la_photo(quart):
+    """Une zone trouvée sur l'image traitée et tournée retombe au bon endroit."""
+    h, l = 60, 100
+    matrice = np.array([[2.0, 0, 5], [0, 2.0, 7]])  # photo -> image traitée
+    image = np.zeros((h, l), np.uint8)
+    image[17:27, 25:45] = 1  # soit x 10 à 20 et y 5 à 10 sur la photo
+    tournee = np.rot90(image, quart)
+    y, x = np.nonzero(tournee)
+    boite = (x.min(), y.min(), x.max() - x.min() + 1, y.max() - y.min() + 1)
+    (zone,) = pipeline.zones_sur_photo([Lecture("LOT", 0.9, boite)], quart, (h, l), matrice)
+    xs, ys = zip(*zone["coins"])
+    assert (min(xs), max(xs), min(ys), max(ys)) == (10, 20, 5, 10)
+
+
+def test_details_n_changent_pas_la_lecture(tmp_path):
+    image = str(tmp_path / "vue.png")
+    cv2.imwrite(image, np.full((50, 80, 3), 128, np.uint8))
+    vue = lectures("ZENTAROL 500 mg", "LOT A1234", "EXP 05/2027", "Comprimé pelliculé")
+    simple = pipeline.analyser([image], FauxMoteur(vue, vue))
+    complet = pipeline.analyser([image], FauxMoteur(vue, vue), details=True)
+    assert [z["texte"] for z in complet.pop("zones")[0]] == [r.texte for r in vue]
+    assert set(complet.pop("durees")) == {"pretraitement", "ocr", "extraction"}
+    assert complet == simple

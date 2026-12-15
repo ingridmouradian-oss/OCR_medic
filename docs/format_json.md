@@ -34,6 +34,15 @@
 | `confiance` | Confiance de 0 à 1 par champ. Un champ absent vaut 0. |
 | `texte_brut` | Texte reconstitué, toutes vues fusionnées. `?` marque un désaccord entre vues. |
 
+### Champs d'affichage (`analyser(..., details=True)`)
+
+Ajoutés par le poste et l'interface, jamais utilisés pour décider :
+
+| Champ | Contenu |
+|---|---|
+| `zones` | Une liste par photo : `{"texte", "confiance", "coins": [[x, y], ...]}`, en pixels de la photo d'origine. |
+| `durees` | Secondes par étape : `pretraitement`, `ocr`, `extraction`, `verification`. |
+
 ### Champs ajoutés par l'IA de secours (`ia_integration/llm_secours.py`)
 
 | Champ | Contenu |
@@ -109,7 +118,7 @@ Une unité comptée (ou en trop) ajoute à la décision
 `"compteur": {"nom": "Actisoufre", "valide": 1, "attendu": 2}`.
 
 Après une décision humaine, le journal reçoit le statut `ACCEPTE_A_LA_MAIN` ou
-`ECARTE_A_LA_MAIN`, et une première raison `DECISION_HUMAINE` (nom, motif, valeurs saisies,
+`ECARTE_A_LA_MAIN`, et une première raison `DECISION_HUMAINE` (« décision opérateur », nom, motif, valeurs saisies,
 statut d'origine).
 
 ## État d'une préparation (`data/preparations/<patient>.json`)
@@ -131,3 +140,13 @@ statut d'origine).
 `attendu` vaut `null` si la quantité n'est pas connue. `en_attente[].ligne` est l'indice de
 la ligne (à partir de 0), ou `null` si le médicament n'est pas rattaché à la liste. Ce fichier est géré par
 `ia_integration/preparation.py` : ne pas le modifier à la main.
+
+## Affichage en direct du poste (`data/poste/direct.json`)
+
+```json
+{"patient_id": "P001", "phase": "ATTENTE", "horodatage": "2026-12-15T10:42:00+01:00",
+ "decision": "... dernière décision, ou null ..."}
+```
+
+`phase` vaut `ATTENTE`, `ANALYSE` ou `ARRET`. Ce fichier sert seulement à l'affichage : s'il
+ne peut pas être écrit, la réponse du poste à la carte ne change pas.

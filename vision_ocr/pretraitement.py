@@ -56,6 +56,12 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
 
     Renvoie l'image d'origine si aucun objet net n'est trouvé.
     """
+    return _recadrer(image, marge)[0]
+
+
+def _recadrer(image: np.ndarray, marge: float = 0.03) -> tuple[np.ndarray, np.ndarray]:
+    """Image recadrée, et matrice 2x3 qui y envoie un point de la photo."""
+    inchangee = image, np.eye(2, 3)
     h, l = image.shape[:2]
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     b = max(2, min(h, l) // 50)
@@ -63,17 +69,17 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     distance = cv2.GaussianBlur(np.clip(distance, 0, 255).astype(np.uint8), (5, 5), 0)
     seuil, masque = cv2.threshold(distance, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
     if seuil < 4:  # pas de contraste entre l'objet et le fond
-        return image
+        return inchangee
 
     # Fermeture : relie les morceaux de l'objet (verre transparent, texte).
     t = max(3, min(h, l) // 25) | 1
     masque = cv2.morphologyEx(masque, cv2.MORPH_CLOSE, np.ones((t, t), np.uint8))
     contours, _ = cv2.findContours(masque, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
-        return image
+        return inchangee
     aire_max = max(cv2.contourArea(c) for c in contours)
     if aire_max < 0.02 * h * l:
-        return image
+        return inchangee
     # Un morceau qui touche le bord est un autre objet coupé par le cadre :
     # on l'écarte s'il reste un objet net entièrement visible.
     def touche_bord(c):
@@ -102,7 +108,7 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     fond = tuple(float(v) for v in np.median(image[:b].reshape(-1, 3), axis=0))
     return cv2.warpAffine(
         image, matrice, taille, flags=cv2.INTER_CUBIC, borderValue=fond
-    )
+    ), matrice
 
 
 def agrandir(
@@ -160,7 +166,19 @@ def pretraiter(
     Le CLAHE est désactivé par défaut : il accentue aussi les textures, et rend
     illisible le texte imprimé sur l'aluminium gaufré des plaquettes.
     """
-    image = reduire_reflets(agrandir(recadrer(image)))
+    return pretraiter_avec_matrice(image, binarisation, contraste)[0]
+
+
+def pretraiter_avec_matrice(
+    image: np.ndarray, binarisation: bool = False, contraste: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
+    """Comme `pretraiter`, avec la matrice 2x3 photo -> image traitée. Elle sert à
+    replacer sur la photo les zones de texte trouvées par l'OCR."""
+    recadree, matrice = _recadrer(image)
+    grande = agrandir(recadree)
+    facteurs = np.array([[grande.shape[1] / recadree.shape[1]],
+                         [grande.shape[0] / recadree.shape[0]]])  # fmt: skip
+    image = reduire_reflets(grande)
     if contraste:
         image = ameliorer_contraste(image)
-    return binariser(image) if binarisation else image
+    return (binariser(image) if binarisation else image), matrice * facteurs

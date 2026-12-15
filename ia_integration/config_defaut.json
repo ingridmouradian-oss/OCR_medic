@@ -1,0 +1,8 @@
+{
+  "code_expert": "1234",
+  "moteur": "easyocr",
+  "seuil_confiance": 0.5,
+  "delai_peremption_mois": 3,
+  "cameras": [0],
+  "port": null
+}

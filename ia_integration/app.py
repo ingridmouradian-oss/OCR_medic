@@ -1,11 +1,17 @@
-"""Interface de contrôle (Streamlit).
+"""PharmaCheck : interface de contrôle (Streamlit).
 
 Lancement, depuis la racine du dépôt :  streamlit run ia_integration/app.py
+
+Deux modes d'affichage, Pharmacien et Expert : ils ne changent que ce qui est
+montré, jamais la décision. Les couleurs et le HTML sont dans theme.py.
 """
 
+import csv
 import hashlib
+import io
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -15,29 +21,49 @@ if str(RACINE) not in sys.path:  # streamlit ne lance pas l'app comme un module
 
 import streamlit as st  # noqa: E402
 
-from ia_integration import llm_secours  # noqa: E402
+from ia_integration import config, llm_secours, preparation as suivi, theme  # noqa: E402
 from ia_integration.preparation import (  # noqa: E402
+    ACCEPTE_MAIN,
+    ECARTE_MAIN,
     ErreurPreparation,
     Preparation,
+    avancement,
     nouvelle_preparation,
 )
 from ia_integration.referentiel import charger_referentiel  # noqa: E402
-from ia_integration.tracabilite import enregistrer, lire_historique  # noqa: E402
+from ia_integration.tracabilite import COLONNES, enregistrer, lire_historique  # noqa: E402
 from ia_integration.verification import (  # noqa: E402
     A_VERIFIER,
     CONFORME,
     NON_CONFORME,
+    SEUIL_CONFIANCE,
+    SEUIL_NOM_PRESCRIPTION,
     charger_prescription,
     verifier,
 )
+from poste import direct  # noqa: E402
 
 DOSSIERS_PATIENTS = [RACINE / "ia_integration" / "donnees" / "patients", RACINE / "data" / "patients"]
 DOSSIER_PHOTOS = RACINE / "data" / "controles"
-# Statut -> titre, consigne, couleur du bandeau
-BANDEAUX = {
-    CONFORME: ("✅ CONFORME", "Unité validée et comptée.", "#1b7f3b"),
-    A_VERIFIER: ("⚠️ À VÉRIFIER", "Mettre de côté. Vous pouvez passer au suivant.", "#b45309"),
-    NON_CONFORME: ("⛔ NON CONFORME", "Ne pas utiliser. Mettre de côté.", "#b91c1c"),
+POSTE, FICHIERS, WEBCAM = "Poste de contrôle (en direct)", "Fichiers", "Webcam du navigateur"
+SOURCES = [POSTE, FICHIERS, WEBCAM]
+POSTE_MUET = 180  # s : au-delà, une analyse en cours n'est plus crédible
+HAUTEUR_PHOTO = 330  # px à l'écran
+LIGNES_HISTORIQUE = 200
+
+# Statut -> titre affiché, ton (voir theme.TONS), consigne
+STATUTS = {
+    CONFORME: ("CONFORME", "ok", "Unité validée et comptée"),
+    A_VERIFIER: ("À VÉRIFIER", "doute", "À mettre de côté"),
+    NON_CONFORME: ("NON CONFORME", "refus", "Ne pas utiliser"),
+    ACCEPTE_MAIN: ("Validé manuellement", "ok", ""),
+    ECARTE_MAIN: ("Rejeté", "neutre", ""),
+}
+ETATS_BAC = {
+    "A_COMMENCER": ("À commencer", "neutre"),
+    "EN_COURS": ("En cours", "neutre"),
+    "A_VERIFIER": ("À vérifier", "doute"),
+    "COMPLET": ("Complet", "ok"),
 }
 PHRASES = {
     "ABSENT_LISTE": "Ce médicament n'est pas sur la liste du patient",
@@ -53,7 +79,7 @@ PHRASES = {
     "PEREMPTION_ILLISIBLE": "La date de péremption n'a pas pu être lue",
     "LOT_ILLISIBLE": "Le numéro de lot n'a pas pu être lu",
     "DESACCORD_VUES": "Les photos se contredisent",
-    "CONFIANCE_FAIBLE": "La lecture est peu sûre",
+    "CONFIANCE_FAIBLE": "Un champ est lu avec peu de certitude",
     "LECTURE_IA_SEULE": "Valeur lue seulement par l'IA de secours",
     "DESACCORD_OCR_IA": "L'OCR et l'IA de secours se contredisent",
     "UNITE_EN_TROP": "Unité en trop : la ligne est déjà complète",
@@ -64,10 +90,18 @@ PHRASES = {
     "ERREUR_POSTE": "Erreur du poste de contrôle",
     "TRACE_IMPOSSIBLE": "La traçabilité n'a pas pu être écrite",
 }
-COLONNES_BILAN = {
-    "nom": "médicament", "dosage": "dosage", "attendu": "attendu", "valide": "validé",
-    "a_la_main": "dont à la main", "manquant": "manquant", "en_trop": "en trop",
-}  # fmt: skip
+# Raisons dont le détail est clair sans connaître l'OCR (ni score, ni texte brut).
+DETAILS_CLAIRS = {"ABSENT_LISTE", "MAUVAIS_DOSAGE", "PERIME", "PEREMPTION_PROCHE",
+                  "DESACCORD_VUES", "UNITE_EN_TROP", "QUANTITE_INCONNUE"}  # fmt: skip
+ETAPES = {"pretraitement": "Préparation des images", "ocr": "Lecture OCR",
+          "extraction": "Extraction des champs", "verification": "Vérification"}  # fmt: skip
+
+
+def html(texte: str) -> None:
+    st.markdown(texte, unsafe_allow_html=True)
+
+
+# --- Données ----------------------------------------------------------------
 
 
 @st.cache_resource(show_spinner="Chargement du moteur OCR...")
@@ -82,12 +116,20 @@ def referentiel():
     return charger_referentiel()
 
 
-def fichiers_patients() -> dict[str, Path]:
-    fichiers = {}
+def charger_bacs() -> dict[str, dict]:
+    """Un bac par patient : sa liste et l'état de sa préparation."""
+    bacs = {}
     for dossier in DOSSIERS_PATIENTS:
         for chemin in sorted(dossier.glob("*.json")):
-            fichiers[chemin.stem] = chemin
-    return fichiers
+            bac = {"nom": chemin.stem, "prescription": None, "preparation": None, "erreur": ""}
+            try:
+                bac["prescription"] = charger_prescription(chemin)
+                bac["nom"] = str(bac["prescription"]["patient_id"])
+                bac["preparation"] = Preparation(bac["prescription"])
+            except (OSError, ValueError) as e:
+                bac["erreur"] = str(e)
+            bacs[chemin.stem] = bac
+    return bacs
 
 
 def enregistrer_photos(photos) -> list[str]:
@@ -102,113 +144,11 @@ def enregistrer_photos(photos) -> list[str]:
     return chemins
 
 
-def afficher_statut(statut: str) -> None:
-    # HTML fixe : aucun texte venant de l'OCR n'y est inséré.
-    texte, consigne, fond = BANDEAUX[statut]
-    st.markdown(
-        f'<div style="background:{fond};color:white;border-radius:12px;padding:18px 24px">'
-        f'<div style="font-size:2.4rem;font-weight:700;line-height:1.2">{texte}</div>'
-        f'<div style="font-size:1.1rem">{consigne}</div></div>',
-        unsafe_allow_html=True,
-    )
-
-
-def afficher_raisons(decision: dict) -> None:
-    for raison in decision["raisons"]:
-        icone = "⛔" if raison["gravite"] == NON_CONFORME else "⚠️"
-        st.markdown(f"{icone} **{PHRASES.get(raison['code'], 'Autre problème')}**")
-        st.caption(raison["message"])
-
-
-def nom_affiche(decision: dict) -> str:
-    m = decision.get("medicament")
-    if m:
-        return " ".join(x for x in (m["nom"], m["dosage"]) if x)
-    return "Médicament non identifié"
-
-
-def date_lisible(horodatage: str | None) -> str:
-    try:
-        return datetime.fromisoformat(horodatage).strftime("%d/%m/%Y à %H:%M")
-    except (TypeError, ValueError):
-        return "date inconnue"
-
-
-def photos_de(decision: dict) -> list[str]:
-    images = (decision.get("lecture") or {}).get("images") or []
-    # RACINE / chemin absolu = chemin absolu ; un chemin relatif part du dépôt.
-    return [str(RACINE / i) for i in images if (RACINE / i).is_file()]
-
-
-def afficher_decision(decision: dict) -> None:
-    afficher_statut(decision["statut"])
-    lecture = decision.get("lecture") or {}
-    st.subheader(nom_affiche(decision))
-    doses = ", ".join(d["valeur"] for d in lecture.get("dosages") or [])
-    st.table({
-        "Dose lue": doses or "non lue",
-        "Lot": lecture.get("lot") or "non lu",
-        "Péremption": lecture.get("peremption") or "non lue",
-    })  # fmt: skip
-    afficher_raisons(decision)
-    if images := photos_de(decision):
-        st.image(images, width=220)
-    with st.expander("Détails techniques"):
-        details_techniques(decision)
-
-
-def details_techniques(decision: dict) -> None:
-    lecture = decision.get("lecture") or {}
-    confiances, sources = lecture.get("confiance") or {}, lecture.get("sources") or {}
-    st.table([
-        {"champ": c, "valeur": str(lecture.get(c) or "—"),
-         "confiance": f"{confiances.get(c, 0):.2f}", "source": sources.get(c, "ocr")}
-        for c in ("nom", "lot", "peremption")
-    ] + [
-        {"champ": "dose", "valeur": d["valeur"], "confiance": f"{d['confiance']:.2f}",
-         "source": d.get("source", "ocr")}
-        for d in lecture.get("dosages") or []
-    ])  # fmt: skip
-    if decision["raisons"]:
-        st.caption("Codes : " + ", ".join(r["code"] for r in decision["raisons"]))
-    if lecture.get("dosages_illisibles"):
-        st.caption("Quantités illisibles : " + ", ".join(lecture["dosages_illisibles"]))
-    if m := decision.get("medicament"):
-        st.caption(f"CIS {m['cis'] or '—'} · {m['forme']} · score {m['score']:.2f}")
-    if decision.get("candidats"):
-        st.table([{k: c[k] for k in ("nom", "dosage", "forme", "score")}
-                  for c in decision["candidats"]])  # fmt: skip
-    if decision.get("controle_dosage"):
-        st.json(decision["controle_dosage"], expanded=False)
-    st.text(lecture.get("texte_brut") or "Aucun texte lu")
-
-
 def empreinte(fichiers) -> str:
     """Identifie les fichiers déposés : un second clic ne compte pas deux fois."""
     return hashlib.sha256(
         b"".join(sorted(hashlib.sha256(f.getvalue()).digest() for f in fichiers))
     ).hexdigest()
-
-
-def libelle(ligne: dict) -> str:
-    return " ".join(x for x in (ligne["nom"], ligne["dosage"]) if x)
-
-
-def afficher_barres(preparation: Preparation) -> None:
-    """Une barre par médicament de la liste, toujours visible en haut."""
-    attente = preparation.etat["en_attente"]
-    colonnes = st.columns(min(3, len(preparation.etat["lignes"])))
-    for i, l in enumerate(preparation.etat["lignes"]):
-        complet = l["valide"] == l["attendu"]
-        texte = f"{'✅ ' if complet else ''}**{libelle(l)}** : {l['valide']} / {l['attendu'] or '?'}"
-        if n := sum(a["ligne"] == i for a in attente):
-            texte += f" · ⚠️ {n} en attente"
-        colonnes[i % len(colonnes)].progress(l["valide"] / (l["attendu"] or 1), text=texte)
-    if attente:
-        st.warning(
-            f"{len(attente)} unité(s) en attente dans l'onglet « À vérifier ». "
-            "Vous pouvez continuer avec les médicaments suivants."
-        )
 
 
 def tracer(preparation: Preparation, decision: dict) -> None:
@@ -220,62 +160,276 @@ def tracer(preparation: Preparation, decision: dict) -> None:
         raise
 
 
-def choisir_photos(cle: int) -> list:
-    """Photos de l'unité, prises à la webcam ou déposées. `cle` change à chaque
-    unité, ce qui vide les champs pour la suivante."""
-    source = st.radio("Photos", ["Webcam", "Fichiers"], horizontal=True, key="source",
-                      label_visibility="collapsed")  # fmt: skip
-    if source == "Fichiers":
-        return st.file_uploader(
-            "Photos du médicament (plusieurs vues du MÊME médicament)",
-            type=["jpg", "jpeg", "png"],
-            accept_multiple_files=True,
-            key=f"photos_{cle}",
-        )
-    dessus = st.camera_input("1. Photo du dessus", resolution="1080p", key=f"dessus_{cle}")
-    if not dessus:
-        return []
-    # Proposée après la première : une seule webcam active à la fois.
-    dessous = st.camera_input("2. Photo du dessous du MÊME médicament (conseillée)",
-                              resolution="1080p", key=f"dessous_{cle}")  # fmt: skip
-    return [p for p in (dessus, dessous) if p]
+def poste_muet(etat: dict | None) -> bool:
+    if not etat or etat["phase"] != direct.ANALYSE:
+        return False
+    try:
+        debut = datetime.fromisoformat(etat["horodatage"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return (datetime.now().astimezone() - debut).total_seconds() > POSTE_MUET
 
 
-def page_controle(
-    prescription: dict, preparation: Preparation, nom_moteur: str, ia: bool
-) -> None:
+# --- Mise en forme ----------------------------------------------------------
+
+
+def libelle(ligne: dict) -> str:
+    return " ".join(x for x in (ligne["nom"], ligne["dosage"]) if x)
+
+
+def date_lisible(horodatage: str | None) -> str:
+    try:
+        return datetime.fromisoformat(horodatage).strftime("%d/%m/%Y à %H:%M")
+    except (TypeError, ValueError):
+        return "date inconnue"
+
+
+def peremption_lisible(iso: str | None) -> str:
+    """« 2027-05 » -> « 05/2027 »."""
+    return "/".join(reversed(iso.split("-"))) if iso else ""
+
+
+def badge_statut(statut: str) -> theme.Html:
+    texte, ton, _ = STATUTS.get(statut, (statut, "neutre", ""))
+    return theme.pastille(texte[:1] + texte[1:].lower(), ton)
+
+
+def raisons_lisibles(decision: dict, expert: bool) -> list[tuple[str, str, str]]:
+    """(ton, phrase, précision), la raison la plus grave en premier."""
+    raisons = sorted(decision["raisons"], key=lambda r: r["gravite"] != NON_CONFORME)
+    return [
+        (STATUTS[r["gravite"]][1], PHRASES.get(r["code"], "Autre problème"),
+         r["message"] if expert or r["code"] in DETAILS_CLAIRS else "")
+        for r in raisons
+    ]  # fmt: skip
+
+
+def nom_affiche(decision: dict) -> str:
+    m = decision.get("medicament")
+    if m:
+        return " ".join(x for x in (m["nom"], m["dosage"]) if x)
+    return "Médicament non identifié"
+
+
+@st.cache_data(max_entries=64, show_spinner=False)
+def vignette(chemin: str, modifie: float, zones: list | None):
+    """Photo réduite (RVB), avec les zones de texte encadrées si demandé."""
+    import cv2
+    import numpy as np
+
+    from vision_ocr.pretraitement import charger
+
+    image = cv2.cvtColor(charger(chemin), cv2.COLOR_BGR2RGB)
+    facteur = min(1.0, 2 * HAUTEUR_PHOTO / image.shape[0])
+    image = cv2.resize(image, None, fx=facteur, fy=facteur, interpolation=cv2.INTER_AREA)
+    for zone in zones or []:
+        coins = np.array(zone["coins"], np.float64) * facteur
+        cv2.polylines(image, [coins.astype(np.int32)], True, theme.rvb(theme.CORAIL), 2, cv2.LINE_AA)
+    return image
+
+
+def afficher_photos(decision: dict, expert: bool, hauteur: int = HAUTEUR_PHOTO) -> None:
+    lecture = decision.get("lecture") or {}
+    chemins = lecture.get("images") or []
+    zones = lecture.get("zones") or []
+    vues = []
+    for i, chemin in enumerate(chemins):
+        # RACINE / chemin absolu = chemin absolu ; un chemin relatif part du dépôt.
+        fichier = RACINE / chemin
+        if not fichier.is_file():
+            continue
+        try:
+            vues.append(vignette(str(fichier), fichier.stat().st_mtime,
+                                 zones[i] if expert and i < len(zones) else None))  # fmt: skip
+        except (OSError, ValueError):
+            continue
+    if not vues:
+        st.caption("Aucune photo enregistrée")
+        return
+    with st.container(horizontal=True):
+        for image in vues:
+            st.image(image, width=round(image.shape[1] * hauteur / image.shape[0]))
+
+
+# --- En-tête et mode d'affichage --------------------------------------------
+
+
+def entete(bac: dict | None, reglages: dict) -> bool:
+    """Une ligne : logo, patient, bouton, interrupteur. Renvoie vrai en mode Expert."""
+    logo, titre, bouton, mode = st.columns([2, 5, 2, 1.1], vertical_alignment="center")
+    with logo:
+        html(theme.logo())
+    with titre:
+        if bac is None:
+            html(theme.patient("Tous les bacs"))
+        else:
+            badge, precision = "", ""
+            if bac["preparation"]:
+                a = avancement(bac["preparation"])
+                badge = theme.pastille(*ETATS_BAC[a["etat"]])
+                precision = f"{a['valide']} / {a['attendu'] or '?'} unités"
+            html(theme.patient(f"Patient {bac['nom']}", precision, badge))
+    if bac is not None and bouton.button("Changer de patient", key="changer", width="stretch"):
+        st.session_state["bac"] = None
+        st.rerun()
+    with mode.container(key="interrupteur"):
+        voulu = st.toggle("Expert", key="expert_voulu")
+    html('<div class="pc-trait"></div>')
+    if not voulu:
+        st.session_state["expert"] = False
+        return False
+    if not st.session_state.get("expert"):
+        with st.form("code_expert", border=False):
+            _, champ, valider = st.columns([6, 2, 1], vertical_alignment="bottom")
+            code = champ.text_input("Code du mode Expert", type="password", key="code")
+            if valider.form_submit_button("Valider", key="valider_code", width="stretch"):
+                if code == reglages["code_expert"]:
+                    st.session_state["expert"] = True
+                    st.rerun()
+                champ.error("Code incorrect")
+    return bool(st.session_state.get("expert"))
+
+
+# --- Vue d'ensemble des bacs ------------------------------------------------
+
+
+def page_bacs(bacs: dict[str, dict]) -> None:
+    resumes = {c: avancement(b["preparation"]) for c, b in bacs.items() if b["preparation"]}
+    html(theme.tuiles(
+        theme.tuile("Bacs complets",
+                    f"{sum(r['etat'] == 'COMPLET' for r in resumes.values())} / {len(bacs)}", grand=True),
+        theme.tuile("Unités validées", f"{sum(r['valide'] for r in resumes.values())} / "
+                    f"{sum(r['attendu'] for r in resumes.values())}", grand=True),
+        theme.tuile("Unités à vérifier", str(sum(r["en_attente"] for r in resumes.values())), grand=True),
+        theme.tuile("Poste de contrôle", texte_poste(direct.lire())),
+    ))  # fmt: skip
+    colonnes = st.columns(3)
+    for i, (cle, bac) in enumerate(bacs.items()):
+        with colonnes[i % 3]:
+            if cle in resumes:
+                r = resumes[cle]
+                texte, ton = ETATS_BAC[r["etat"]]
+                if r["en_attente"]:
+                    texte = f"{r['en_attente']} à vérifier"
+                lignes = [(libelle(l), f"{l['valide']}/{l['attendu'] or '?'}")
+                          for l in bac["preparation"].etat["lignes"]]  # fmt: skip
+                html(theme.carte_bac(f"Patient {bac['nom']}", theme.pastille(texte, ton),
+                                     r["valide"], r["attendu"], lignes))  # fmt: skip
+            else:
+                html(theme.carte_bac(f"Patient {bac['nom']}", theme.pastille("Erreur", "refus"),
+                                     0, 0, [(bac["erreur"], "")]))  # fmt: skip
+            if st.button("Ouvrir ce bac", key=f"ouvrir_{cle}", width="stretch",
+                         disabled=bac["prescription"] is None):  # fmt: skip
+                st.session_state["bac"] = cle
+                st.rerun()
+
+
+def texte_poste(etat: dict | None) -> str:
+    if etat is None or etat["phase"] == direct.ARRET:
+        return "Arrêté"
+    if poste_muet(etat):
+        return "Ne répond plus"
+    phase = "Analyse" if etat["phase"] == direct.ANALYSE else "Prêt"
+    return f"{phase}, patient {etat['patient_id']}"
+
+
+# --- Page d'un bac ----------------------------------------------------------
+
+
+def liste_preparation(bac: dict) -> None:
+    st.markdown("### Liste de préparation")
+    preparation = bac["preparation"]
+    if preparation is None:
+        st.error(bac["erreur"])
+        return
+    attente = preparation.etat["en_attente"]
+    for i, l in enumerate(preparation.etat["lignes"]):
+        html(theme.carte_medicament(l["nom"], l["dosage"], l["valide"], l["attendu"],
+                                    sum(a["ligne"] == i for a in attente)))  # fmt: skip
+    if autres := sum(a["ligne"] is None for a in attente):
+        html(theme.pastille(f"{autres} à vérifier, hors liste ou non identifié", "doute"))
+
+
+def page_controle(bac: dict, reglages: dict, expert: bool) -> None:
+    if st.session_state["source"] == POSTE:
+        page_direct(bac, reglages, expert)
+    else:
+        page_test(bac, reglages, expert)
+
+
+def page_direct(bac: dict, reglages: dict, expert: bool) -> None:
+    """Dernier contrôle écrit par le poste (la page se met à jour toute seule)."""
+    etat = direct.lire()
+    if etat is None:
+        html(theme.bandeau("neutre", "En attente", "Le poste de contrôle n'a encore rien envoyé"))
+        return
+    if str(etat["patient_id"]) != bac["nom"]:
+        html(theme.bandeau("neutre", "En attente",
+                           f"Le poste travaille sur le patient {etat['patient_id']}"))  # fmt: skip
+        return
+    if poste_muet(etat):
+        html(theme.bandeau("neutre", "Poste muet",
+                           "L'analyse ne se termine pas : vérifier le poste de contrôle"))  # fmt: skip
+        return
+    if etat["phase"] == direct.ANALYSE:
+        # L'ancien résultat n'est pas montré : il ne vaut pas pour cette unité.
+        html(theme.bandeau("neutre", "Analyse en cours", "Lecture du médicament posé sur la plaque"))
+        return
+    if not etat["decision"]:
+        html(theme.bandeau("neutre", "Prêt", "Poser un médicament sur le tapis"))
+        return
+    if etat["phase"] == direct.ARRET:
+        st.caption("Le poste est arrêté. Dernier contrôle :")
+    afficher_controle(etat["decision"], bac["preparation"], reglages, expert)
+
+
+def page_test(bac: dict, reglages: dict, expert: bool) -> None:
     cle = st.session_state.setdefault("unite", 0)
-    gauche, droite = st.columns(2, gap="large")
-    with gauche:
+    with st.container(key="zone_test"):
+        st.caption(f"Mode de test : {st.session_state['source']}")
         photos = choisir_photos(cle)
-        with st.expander("Ou : utiliser une lecture JSON déjà produite par vision_ocr"):
-            lecture_json = st.file_uploader("Lecture JSON", type=["json"], key=f"json_{cle}")
+        lecture_json = None
+        if expert:
+            with st.expander("Utiliser une lecture JSON déjà produite par vision_ocr"):
+                lecture_json = st.file_uploader("Lecture JSON", type=["json"], key=f"json_{cle}")
         pret = bool(photos or lecture_json)
-        lancer = st.button("Lancer le contrôle", type="primary", disabled=not pret,
-                           key="lancer", use_container_width=True)  # fmt: skip
-        if lancer:
+        if st.button("Lancer le contrôle", type="primary", disabled=not pret, key="lancer",
+                     width="stretch"):  # fmt: skip
             try:
-                controler(prescription, preparation, nom_moteur, ia, photos, lecture_json)
+                controler(bac["prescription"], bac["preparation"], reglages, photos, lecture_json)
             except (OSError, ValueError) as e:
                 st.session_state.pop("decision", None)
                 st.error(f"Contrôle impossible : {e}")
             else:
                 st.session_state["unite"] = cle + 1
                 st.rerun()
-
-    with droite:
-        decision = st.session_state.get("decision")
-        if pret:  # ne pas laisser croire que l'ancien résultat vaut pour cette unité
-            st.info("Nouvelle unité : lancer le contrôle.")
-        # Ne jamais afficher la décision d'un autre patient que celui sélectionné.
-        elif decision and decision["patient_id"] == prescription["patient_id"]:
-            st.caption("Dernière unité contrôlée")
-            afficher_decision(decision)
-        else:
-            st.info("Le résultat s'affichera ici.")
+    decision = st.session_state.get("decision")
+    # Ne pas laisser croire que l'ancien résultat vaut pour l'unité en cours, ni
+    # montrer la décision d'un autre patient.
+    if not pret and decision and str(decision["patient_id"]) == bac["nom"]:
+        afficher_controle(decision, bac["preparation"], reglages, expert)
 
 
-def controler(prescription, preparation, nom_moteur, ia, photos, lecture_json) -> None:
+def choisir_photos(cle: int) -> list:
+    """Photos de l'unité. `cle` change à chaque unité, ce qui vide les champs."""
+    if st.session_state["source"] == FICHIERS:
+        return st.file_uploader(
+            "Photos du médicament (plusieurs vues du MÊME médicament)",
+            type=["jpg", "jpeg", "png"],
+            accept_multiple_files=True,
+            key=f"photos_{cle}",
+        )
+    gauche, droite = st.columns(2)
+    dessus = gauche.camera_input("1. Photo du dessus", resolution="1080p", key=f"dessus_{cle}")
+    if not dessus:
+        return []
+    # Proposée après la première : une seule webcam active à la fois.
+    dessous = droite.camera_input("2. Photo du dessous du MÊME médicament (conseillée)",
+                                  resolution="1080p", key=f"dessous_{cle}")  # fmt: skip
+    return [p for p in (dessus, dessous) if p]
+
+
+def controler(prescription, preparation, reglages, photos, lecture_json) -> None:
     if lecture_json:
         lecture = json.loads(lecture_json.getvalue())
         images = lecture.get("images") or []
@@ -284,14 +438,16 @@ def controler(prescription, preparation, nom_moteur, ia, photos, lecture_json) -
 
         images = enregistrer_photos(photos)
         with st.spinner("Lecture en cours (20 à 60 secondes)..."):
-            lecture = analyser(images, moteur_ocr(nom_moteur))
-    if ia:
+            lecture = analyser(images, moteur_ocr(reglages["moteur"]), details=True)
+    if st.session_state.get("ia"):
         try:
             with st.spinner("Relecture par l'IA de secours..."):
                 lecture = llm_secours.completer(lecture, images)
         except llm_secours.ErreurIA as e:
             st.warning(f"IA de secours indisponible, contrôle sans elle : {e}")
-    decision = verifier(lecture, prescription, referentiel())
+    debut = time.perf_counter()
+    decision = verifier(lecture, prescription, referentiel(), **config.seuils(reglages))
+    lecture.setdefault("durees", {})["verification"] = round(time.perf_counter() - debut, 2)
     # Compter avant de tracer : la trace porte le statut final.
     decision = preparation.compter(
         decision, empreinte([lecture_json] if lecture_json else photos)
@@ -300,41 +456,129 @@ def controler(prescription, preparation, nom_moteur, ia, photos, lecture_json) -
     st.session_state["decision"] = decision
 
 
-def page_a_verifier(preparation: Preparation) -> None:
+def afficher_controle(decision: dict, preparation, reglages: dict, expert: bool) -> None:
+    titre, ton, consigne = STATUTS[decision["statut"]]
+    raisons = raisons_lisibles(decision, expert)
+    if raisons:
+        _, phrase, precision = raisons[0]
+        aussi = " · ".join(p for _, p, _ in raisons[1:])
+        html(theme.bandeau(ton, titre, phrase,
+                           " · ".join(x for x in (precision, aussi) if x)))  # fmt: skip
+    else:
+        html(theme.bandeau(ton, titre, consigne))
+    st.caption(f"Contrôle du {date_lisible(decision.get('horodatage'))}"
+               + (" · Unité déjà traitée dans l'onglet « À vérifier »"
+                  if deja_traitee(decision, preparation) else ""))  # fmt: skip
+    afficher_photos(decision, expert)
+    afficher_champs(decision, reglages, expert)
+    if expert:
+        details_expert(decision)
+
+
+def deja_traitee(decision: dict, preparation) -> bool:
+    codes = {r["code"] for r in decision["raisons"]}
+    if decision["statut"] == CONFORME or codes & {"DEJA_COMPTE", "PREPARATION_INDISPONIBLE"}:
+        return False
+    return all(a["decision"].get("horodatage") != decision.get("horodatage")
+               for a in preparation.etat["en_attente"])  # fmt: skip
+
+
+def afficher_champs(decision: dict, reglages: dict, expert: bool) -> None:
+    lecture = decision.get("lecture") or {}
+    confiances = lecture.get("confiance") or {}
+    medicament = decision.get("medicament") or {}
+    doses = lecture.get("dosages") or []
+    champs = [
+        ("Nom", medicament.get("nom"), medicament.get("score", 0.0)),
+        ("Dosage", ", ".join(d["valeur"] for d in doses),
+         min((d["confiance"] for d in doses), default=0.0)),
+        ("Lot", lecture.get("lot"), confiances.get("lot", 0.0)),
+        ("Péremption", peremption_lisible(lecture.get("peremption")),
+         confiances.get("peremption", 0.0)),
+    ]  # fmt: skip
+    html(theme.tuiles(*(
+        theme.tuile(titre, valeur, float(conf) if expert and valeur else None,
+                    reglages["seuil_confiance"])
+        for titre, valeur, conf in champs
+    )))  # fmt: skip
+
+
+def details_expert(decision: dict) -> None:
+    lecture = decision.get("lecture") or {}
+    st.markdown("### Détails de l'analyse")
+    raisons = raisons_lisibles(decision, True)
+    if raisons:
+        html(theme.liste_raisons(raisons))
+    if decision.get("candidats"):
+        st.markdown("**Meilleurs candidats du référentiel**")
+        html(theme.tableau(
+            ["Médicament", "Dosage", "Forme", "Score"],
+            [[c["nom"], c["dosage"], c["forme"], theme.serre(f"{c['score']:.0%}")]
+             for c in decision["candidats"][:3]],
+        ))  # fmt: skip
+    gauche, droite = st.columns(2)
+    with gauche:
+        st.markdown("**Texte OCR brut**")
+        st.code(lecture.get("texte_brut") or "Aucun texte lu", language=None)
+    with droite:
+        st.markdown("**Temps de traitement**")
+        durees = lecture.get("durees") or {}
+        if durees:
+            html(theme.tableau(
+                ["Étape", "Durée"],
+                [[nom, theme.serre(f"{durees[c]:.2f} s".replace(".", ","))]
+                 for c, nom in ETAPES.items() if c in durees]
+                + [["Total", theme.serre(f"{sum(durees.values()):.2f} s".replace(".", ","))]],
+            ))  # fmt: skip
+        else:
+            st.caption("Non mesuré pour ce contrôle")
+    if zones := [z for vue in lecture.get("zones") or [] for z in vue]:
+        with st.expander(f"Zones détectées ({len(zones)})"):
+            html(theme.tableau(["Texte", "Confiance"],
+                               [[z["texte"], theme.serre(f"{z['confiance']:.0%}")] for z in zones]))  # fmt: skip
+    if decision.get("controle_dosage"):
+        with st.expander("Contrôle du dosage"):
+            st.json(decision["controle_dosage"])
+
+
+# --- À vérifier -------------------------------------------------------------
+
+
+def page_a_verifier(preparation: Preparation, expert: bool) -> None:
     attente = preparation.etat["en_attente"]
     if not attente:
-        st.success("Aucune unité en attente.")
+        st.markdown("Aucune unité à vérifier.")
         return
-    st.write("Reprendre chaque unité mise de côté, la comparer à sa photo, puis décider.")
+    st.markdown("Reprendre chaque unité mise de côté, la comparer à sa photo, puis décider.")
     operateur = st.text_input("Votre nom (écrit dans la traçabilité)", key="operateur")
     for a in attente:
-        with st.container(border=True):
-            examiner(preparation, a, operateur)
+        with st.container(key=f"unite_{a['id']}"):
+            examiner(preparation, a, operateur, expert)
 
 
-def examiner(preparation: Preparation, attente: dict, operateur: str) -> None:
+def examiner(preparation: Preparation, attente: dict, operateur: str, expert: bool) -> None:
     id_, decision = attente["id"], attente["decision"]
     lecture = decision.get("lecture") or {}
-    gauche, droite = st.columns([1, 2], gap="large")
+    refusee = decision["statut"] == NON_CONFORME
+    html(theme.patient(nom_affiche(decision), date_lisible(decision.get("horodatage")),
+                       badge_statut(decision["statut"])))  # fmt: skip
+    gauche, droite = st.columns([1, 1], gap="medium")
     with gauche:
-        if images := photos_de(decision):
-            st.image(images)
-        else:
-            st.caption("Pas de photo enregistrée")
+        html(theme.liste_raisons(raisons_lisibles(decision, expert)))
+        afficher_photos(decision, expert, 190)
     with droite:
-        st.subheader(nom_affiche(decision))
-        st.caption(f"Contrôle du {date_lisible(decision.get('horodatage'))}")
-        afficher_raisons(decision)
-        refusee = decision["statut"] == NON_CONFORME
         lignes = preparation.etat["lignes"]
         ouvertes = [i for i, l in enumerate(lignes) if l["valide"] < (l["attendu"] or 0)]
         with st.form(f"examen_{id_}", border=False):
-            ligne, lot, peremption = None, "", ""
+            ligne, lot, peremption = None, None, None
             if refusee:
-                st.write("Unité NON CONFORME : elle ne peut pas être acceptée.")
+                st.markdown("Cette unité ne peut pas être validée : elle est à retirer.")
             elif not ouvertes:
-                st.write("Toutes les lignes sont complètes : l'unité est en trop.")
+                st.markdown("Toutes les lignes sont complètes : l'unité est en trop.")
             else:
+                if attente["ligne"] is not None and attente["ligne"] not in ouvertes:
+                    st.warning(f"{libelle(lignes[attente['ligne']])} est déjà complet : rejeter "
+                               "l'unité, sauf si l'emballage montre un autre médicament.")  # fmt: skip
                 ligne = st.selectbox(
                     "C'est bien ce médicament de la liste :", ouvertes,
                     index=ouvertes.index(attente["ligne"]) if attente["ligne"] in ouvertes else None,
@@ -344,13 +588,18 @@ def examiner(preparation: Preparation, attente: dict, operateur: str) -> None:
                 c1, c2 = st.columns(2)
                 lot = c1.text_input("Lot lu sur l'emballage", value=lecture.get("lot") or "",
                                     key=f"lot_{id_}")  # fmt: skip
-                peremption = c2.text_input("Péremption (ex. 05/2027)", key=f"per_{id_}",
-                                           value=lecture.get("peremption") or "")  # fmt: skip
+                avant = peremption_lisible(lecture.get("peremption"))
+                peremption = c2.text_input("Péremption (ex. 05/2027)", value=avant,
+                                           key=f"per_{id_}")  # fmt: skip
+                if peremption == avant:
+                    peremption = None  # inchangée : garder la valeur de l'OCR
             motif = st.text_input("Motif de la décision", key=f"motif_{id_}")
             c1, c2 = st.columns(2)
-            accepter = c1.form_submit_button("✅ Accepter et compter", key=f"accepter_{id_}",
-                                             disabled=refusee or not ouvertes)  # fmt: skip
-            ecarter = c2.form_submit_button("🗑️ Écarter l'unité", key=f"ecarter_{id_}")
+            accepter = c1.form_submit_button(
+                "Valider manuellement", type="primary", key=f"accepter_{id_}",
+                disabled=refusee or not ouvertes, width="stretch",
+            )  # fmt: skip
+            ecarter = c2.form_submit_button("Rejeter", key=f"ecarter_{id_}", width="stretch")
         if not (accepter or ecarter):
             return
         try:
@@ -364,100 +613,213 @@ def examiner(preparation: Preparation, attente: dict, operateur: str) -> None:
         except (OSError, ValueError) as e:
             st.error(str(e))
         else:
-            st.session_state.pop("decision", None)  # l'onglet Contrôle la disait en attente
             st.rerun()
 
 
-def page_bilan(prescription: dict, preparation: Preparation | None, erreur: str) -> None:
+# --- Bilan ------------------------------------------------------------------
+
+
+def page_bilan(bac: dict) -> None:
+    preparation = bac["preparation"]
     if preparation is None:
-        st.error(erreur)
+        st.error(bac["erreur"])
     else:
         bilan = preparation.bilan()
         if bilan["terminee"]:
-            st.success("Préparation complète.")
-        else:
-            st.warning("Préparation incomplète.")
-        if bilan["en_attente"]:
-            st.write(f"{bilan['en_attente']} unité(s) attendent une décision.")
-        for titre, lignes in (("Lignes complètes", bilan["completes"]),
-                              ("Lignes incomplètes", bilan["incompletes"]),
-                              ("Unités en trop", bilan["en_trop"])):  # fmt: skip
-            st.subheader(f"{titre} ({len(lignes)})")
-            if lignes:
-                st.table([{COLONNES_BILAN[k]: "?" if v is None else v for k, v in l.items()}
-                          for l in lignes])  # fmt: skip
-    st.divider()
-    sur = st.checkbox("Je veux remettre les compteurs à zéro (l'ancien état est archivé)")
-    if st.button("Nouvelle préparation", disabled=not sur):
-        try:
-            nouvelle_preparation(prescription)
-        except OSError as e:
-            st.error(f"Remise à zéro impossible : {e}")
-            return
-        st.session_state.pop("decision", None)
-        st.rerun()
+            html(theme.bandeau("ok", "Bac complet", "Toutes les unités sont validées"))
+        html(theme.tuiles(
+            theme.tuile("Lignes complètes", str(len(bilan["completes"])), grand=True),
+            theme.tuile("Lignes incomplètes", str(len(bilan["incompletes"])), grand=True),
+            theme.tuile("Unités en trop", str(sum(l["en_trop"] for l in bilan["en_trop"])), grand=True),
+            theme.tuile("Unités à vérifier", str(bilan["en_attente"]), grand=True),
+        ))  # fmt: skip
+        lignes = []
+        for l in preparation.etat["lignes"]:
+            complet = l["valide"] == l["attendu"]
+            manquant = "?" if l["attendu"] is None else l["attendu"] - l["valide"]
+            etat = theme.pastille("Complet", "ok") if complet else theme.pastille("Incomplet", "neutre")
+            lignes.append([l["nom"], l["dosage"], "?" if l["attendu"] is None else l["attendu"],
+                           l["valide"], l["a_la_main"], manquant, l["en_trop"], etat])  # fmt: skip
+        html(theme.tableau(["Médicament", "Dosage", "Attendu", "Validé", "Dont manuel",
+                            "Manquant", "En trop", "État"], lignes))  # fmt: skip
+    with st.expander("Recommencer ce bac"):
+        sur = st.checkbox("Je veux remettre les compteurs à zéro (l'ancien état est archivé)")
+        if st.button("Nouvelle préparation", key="nouvelle", disabled=not sur):
+            try:
+                nouvelle_preparation(bac["prescription"])
+            except OSError as e:
+                st.error(f"Remise à zéro impossible : {e}")
+                return
+            st.session_state.pop("decision", None)
+            st.rerun()
 
 
-def page_historique(patient_id: str) -> None:
+# --- Historique -------------------------------------------------------------
+
+
+def raison_historique(l: dict, expert: bool) -> str:
+    """Journal « CODE: message | CODE: message » -> phrases."""
+    phrases = []
+    for morceau in (l["raisons"] or "").split(" | "):
+        code, _, message = morceau.partition(": ")
+        if code == "DECISION_HUMAINE":
+            phrases.append("D" + message.split(" (contrôle du ")[0][1:])
+        elif code in PHRASES:
+            phrases.append(f"{PHRASES[code]} ({message})" if expert else PHRASES[code])
+    return " · ".join(phrases)
+
+
+def page_historique(bac: dict, expert: bool) -> None:
     lignes = lire_historique()
-    if st.checkbox("Seulement ce patient", value=True):
-        lignes = [l for l in lignes if l["patient_id"] == patient_id]
+    if not expert or not st.checkbox("Tous les patients", key="tous_patients"):
+        lignes = [l for l in lignes if l["patient_id"] == bac["nom"]]
     if not lignes:
-        st.info("Aucun contrôle enregistré.")
+        st.markdown("Aucun contrôle enregistré.")
         return
-    st.dataframe(list(reversed(lignes)), use_container_width=True, hide_index=True)
+    entetes = ["Date", "Médicament", "Lot", "Péremption", "Décision", "Raison"]
+    if expert:
+        entetes = ["Patient", *entetes[:-1], "Dose lue", "Confiance", "Moteur", "Raison"]
+    corps = []
+    for l in reversed(lignes[-LIGNES_HISTORIQUE:]):
+        ligne = [theme.serre(date_lisible(l["horodatage"])), l["medicament"] or "Non identifié",
+                 l["lot"], theme.serre(peremption_lisible(l["peremption"]) or "—"),
+                 badge_statut(l["statut"]), raison_historique(l, expert)]  # fmt: skip
+        if expert:
+            confiance = f"{float(l['confiance_globale'] or 0):.0%}"
+            ligne = [l["patient_id"], *ligne[:-1], l["dosages_lus"], confiance, l["moteur"], ligne[-1]]
+        corps.append(ligne)
+    html(theme.tableau(entetes, corps))
+    if len(lignes) > LIGNES_HISTORIQUE:
+        st.caption(f"{LIGNES_HISTORIQUE} derniers contrôles sur {len(lignes)}")
+    if expert:
+        sortie = io.StringIO()
+        ecrivain = csv.DictWriter(sortie, fieldnames=COLONNES, extrasaction="ignore")
+        ecrivain.writeheader()
+        ecrivain.writerows(lignes)
+        # utf-8-sig : accents corrects dans un tableur.
+        st.download_button("Exporter en CSV", sortie.getvalue().encode("utf-8-sig"),
+                           "pharmacheck_historique.csv", "text/csv", key="export")  # fmt: skip
+
+
+# --- Réglages (mode Expert) -------------------------------------------------
+
+
+def page_reglages(reglages: dict) -> None:
+    st.markdown("### Source des images")
+    source = st.radio("Source des images", SOURCES, key="choix_source",
+                      index=SOURCES.index(st.session_state["source"]),
+                      label_visibility="collapsed")  # fmt: skip
+    if source != st.session_state["source"]:
+        st.session_state["source"] = source
+        st.rerun()
+    st.caption("« Fichiers » et « Webcam du navigateur » servent aux essais, sans le poste.")
+
+    st.markdown("### Lecture et matériel")
+    with st.form("reglages", border=False):
+        c1, c2, c3 = st.columns(3)
+        moteur = c1.selectbox("Moteur OCR", config.MOTEURS, key="r_moteur",
+                              index=config.MOTEURS.index(reglages["moteur"]))  # fmt: skip
+        seuil = c2.number_input("Confiance minimale d'un champ", SEUIL_CONFIANCE, 1.0,
+                                reglages["seuil_confiance"], 0.05, key="r_seuil")  # fmt: skip
+        delai = c3.number_input("Péremption proche (mois)", config.DELAI_PEREMPTION_MOIS, 24,
+                                reglages["delai_peremption_mois"], key="r_delai")  # fmt: skip
+        c1, c2, _ = st.columns(3)
+        cameras = c1.text_input("Caméras du poste (indices)", key="r_cameras",
+                                value=", ".join(map(str, reglages["cameras"])))  # fmt: skip
+        port = c2.text_input("Port série de la carte", value=reglages["port"] or "",
+                             placeholder="COM5", key="r_port")  # fmt: skip
+        if st.form_submit_button("Enregistrer les réglages", type="primary", key="r_enregistrer"):
+            try:
+                config.enregistrer(
+                    moteur=moteur, seuil_confiance=seuil, delai_peremption_mois=delai,
+                    cameras=[int(c) for c in cameras.replace(",", " ").split()], port=port,
+                )  # fmt: skip
+            except (OSError, ValueError) as e:
+                st.error(f"Réglages non enregistrés : {e}")
+            else:
+                st.success("Réglages enregistrés.")
+    st.caption(
+        "Les seuils ne peuvent être que durcis. Ils valent dans les deux modes. Le poste de "
+        "contrôle prend ces réglages en compte à son prochain démarrage. Seuil fixe : "
+        f"ressemblance du nom avec la liste, {SEUIL_NOM_PRESCRIPTION} %."
+    )
+    st.session_state["ia"] = st.checkbox(
+        "IA de secours (API Anthropic), en mode de test seulement",
+        value=st.session_state.get("ia", False), key="r_ia",
+        help="Relit les photos si l'OCR est incomplet. Envoie seulement les images et le "
+        "texte lu, jamais le patient. Nécessite ANTHROPIC_API_KEY.",
+    )  # fmt: skip
+
+
+# --- Mise à jour automatique ------------------------------------------------
+
+
+def signature() -> tuple:
+    """Change dès que le poste avance ou qu'un bac est modifié."""
+    fichiers = [direct.chemin(), *sorted(Path(suivi.DOSSIER).glob("*.json"))]
+    dates = []
+    for f in fichiers:
+        try:
+            dates.append((f.name, f.stat().st_mtime_ns))
+        except OSError:
+            dates.append((f.name, None))
+    return (*dates, poste_muet(direct.lire()))
+
+
+@st.fragment(run_every="2s")
+def surveiller() -> None:
+    if signature() != st.session_state.get("signature"):
+        st.rerun(scope="app")
 
 
 def main() -> None:
-    st.set_page_config(page_title="OCR_medic : contrôle", page_icon="💊", layout="wide")
-    st.title("Contrôle d'un médicament unitaire")
-    st.caption("Prototype étudiant : ne remplace pas la vérification d'un professionnel.")
-
-    patients = fichiers_patients()
-    with st.sidebar:
-        if not patients:
-            st.error("Aucune liste de préparation trouvée.")
-            st.stop()
-        choix = st.selectbox("Patient", list(patients))
-        try:
-            prescription = charger_prescription(patients[choix])
-        except (OSError, ValueError) as e:
-            st.error(f"Liste de préparation invalide : {e}")
-            st.stop()
-        st.table(prescription["medicaments"])
-        with st.expander("Réglages"):
-            nom_moteur = st.selectbox("Moteur OCR", ["easyocr", "tesseract", "paddleocr"])
-            ia = st.checkbox(
-                "IA de secours (API Anthropic)",
-                value=False,
-                help="Relit les photos si l'OCR est incomplet. Envoie seulement les "
-                "images et le texte lu, jamais le patient. Nécessite ANTHROPIC_API_KEY.",
-            )
-
-    preparation, erreur = None, ""
+    st.set_page_config(page_title="PharmaCheck", page_icon=":material/medication:", layout="wide")
+    html(theme.CSS.replace("\n\n", "\n"))
+    st.session_state.setdefault("source", POSTE)
+    st.session_state["signature"] = signature()
     try:
-        preparation = Preparation(prescription)
-    except ErreurPreparation as e:
-        erreur = str(e)
+        reglages = config.charger()
+    except config.ErreurConfig as e:
+        st.error(str(e))
+        st.stop()
 
-    if preparation is not None:
-        afficher_barres(preparation)
-    controle, attente, bilan, historique = st.tabs(
-        ["Contrôle", "À vérifier", "Bilan", "Historique"]
-    )
-    for onglet, page in (
-        (controle, lambda: page_controle(prescription, preparation, nom_moteur, ia)),
-        (attente, lambda: page_a_verifier(preparation)),
-    ):
-        with onglet:
-            if preparation is None:
-                st.error("Préparation en cours inutilisable : voir l'onglet Bilan.")
+    bacs = charger_bacs()
+    bac = bacs.get(st.session_state.get("bac"))
+    expert = entete(bac, reglages)
+    if not bacs:
+        st.error("Aucune liste de préparation trouvée.")
+    elif bac is None:
+        page_bacs(bacs)
+    else:
+        page_bac(bac, reglages, expert)
+    html(theme.pied("Prototype étudiant : ne remplace pas la vérification d'un professionnel."))
+    # Les modes de test n'ont rien à surveiller, et leur lecture est longue.
+    if bac is None or st.session_state["source"] == POSTE:
+        surveiller()
+
+
+def page_bac(bac: dict, reglages: dict, expert: bool) -> None:
+    gauche, droite = st.columns([1, 2], gap="large")
+    with gauche:
+        liste_preparation(bac)
+    with droite:
+        onglets = st.tabs(["Contrôle", "À vérifier", "Bilan", "Historique"]
+                          + (["Réglages"] if expert else []))  # fmt: skip
+        with onglets[0]:
+            if bac["preparation"] is None:
+                st.error("Préparation inutilisable : voir l'onglet Bilan.")
             else:
-                page()
-    with bilan:
-        page_bilan(prescription, preparation, erreur)
-    with historique:
-        page_historique(prescription["patient_id"])
+                page_controle(bac, reglages, expert)
+        with onglets[1]:
+            if bac["preparation"] is not None:
+                page_a_verifier(bac["preparation"], expert)
+        with onglets[2]:
+            page_bilan(bac)
+        with onglets[3]:
+            page_historique(bac, expert)
+        if expert:
+            with onglets[4]:
+                page_reglages(reglages)
 
 
 main()

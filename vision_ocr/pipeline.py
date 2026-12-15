@@ -6,6 +6,7 @@ Usage : python -m vision_ocr.pipeline images/*.jpg
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -25,7 +26,7 @@ from .ocr import (
     qualite,
     regrouper_lignes,
 )
-from .pretraitement import agrandir, charger, pretraiter
+from .pretraitement import agrandir, charger, pretraiter_avec_matrice
 
 
 def en_lignes(lectures: list[Lecture]) -> list[Ligne]:
@@ -75,21 +76,50 @@ def lire_orientee(
     seule fois en pleine taille. Si l'image réduite ne permet pas de conclure,
     les quarts de tour sont essayés en pleine taille (plus lent).
     """
+    lectures, quart = _lire_orientee(moteur, image, premier)
+    return en_lignes(lectures), quart
+
+
+def _lire_orientee(
+    moteur: MoteurOCR, image: np.ndarray, premier: int
+) -> tuple[list[Lecture], int]:
     quart = choisir_orientation(moteur, image, premier)
     if quart is not None:
         lectures = moteur.lire(np.ascontiguousarray(np.rot90(image, quart)))
-        return en_lignes(lectures), quart
+        return lectures, quart
 
     essais = []
     for quart in [premier, *(q for q in (0, 2, 1, 3) if q != premier)]:
         lectures = moteur.lire(np.ascontiguousarray(np.rot90(image, quart)))
-        lignes = en_lignes(lectures)
-        champs = extraire(lignes)
+        champs = extraire(en_lignes(lectures))
         if sum(x is not None for x in (champs.dosage, champs.lot, champs.peremption)) >= 2:
-            return lignes, quart
-        essais.append((qualite(lectures), quart, lignes))
-    _, quart, lignes = max(essais, key=lambda e: e[0])
-    return lignes, quart
+            return lectures, quart
+        essais.append((qualite(lectures), quart, lectures))
+    _, quart, lectures = max(essais, key=lambda e: e[0])
+    return lectures, quart
+
+
+def zones_sur_photo(
+    lectures: list[Lecture], quart: int, taille: tuple[int, int], matrice: np.ndarray
+) -> list[dict]:
+    """Zones de texte en pixels de la photo d'origine : quatre coins par zone.
+
+    `taille` (hauteur, largeur) est celle de l'image traitée, avant le quart de
+    tour ; `matrice` envoie la photo sur cette image.
+    """
+    h, l = taille
+    inverse = cv2.invertAffineTransform(matrice.astype(np.float64))
+    zones = []
+    for lecture in lectures:
+        x, y, lo, ha = lecture.boite
+        coins = []
+        for a, b in ((x, y), (x + lo, y), (x + lo, y + ha), (x, y + ha)):
+            # Annule np.rot90(image, quart).
+            a, b = [(a, b), (l - b, a), (l - a, h - b), (b, h - a)][quart % 4]
+            coins.append([int(v) for v in inverse @ (a, b, 1)])
+        zones.append({"texte": lecture.texte, "confiance": round(lecture.confiance, 3),
+                      "coins": coins})  # fmt: skip
+    return zones
 
 
 def analyser(
@@ -99,23 +129,35 @@ def analyser(
     binarisation: bool = False,
     dossier_debug: Path | None = None,
     contraste: bool = False,
+    details: bool = False,
 ) -> dict:
+    """`details` ajoute, pour l'affichage seulement, les zones de texte de chaque
+    photo (`zones`) et le temps passé par étape en secondes (`durees`)."""
     vues, quart = [], 0
+    zones, durees = [], {"pretraitement": 0.0, "ocr": 0.0, "extraction": 0.0}
     for i, chemin in enumerate(chemins, 1):
-        image = pretraiter(charger(chemin), binarisation, contraste)
+        debut = time.perf_counter()
+        image, matrice = pretraiter_avec_matrice(charger(chemin), binarisation, contraste)
+        milieu = time.perf_counter()
         # Les vues d'un même objet ont souvent la même orientation.
-        lignes, quart = lire_orientee(moteur, image, quart)
-        vues.append(lignes)
+        lectures, quart = _lire_orientee(moteur, image, quart)
+        durees["pretraitement"] += milieu - debut
+        durees["ocr"] += time.perf_counter() - milieu
+        vues.append(en_lignes(lectures))
+        zones.append(zones_sur_photo(lectures, quart, image.shape[:2], matrice))
         if dossier_debug:
             dossier_debug.mkdir(parents=True, exist_ok=True)
             sortie = dossier_debug / f"{i:02d}_{Path(chemin).stem}.png"
             cv2.imwrite(str(sortie), np.rot90(image, quart))
 
+    debut = time.perf_counter()
     lignes = fusionner(vues)
     champs = extraire(lignes, noms_connus)
+    desaccords = trouver_desaccords(vues, champs)
+    durees["extraction"] = time.perf_counter() - debut
     # Un champ absent compte pour 0 dans la confiance globale.
     globale = sum(champs.confiances.values()) / len(CHAMPS)
-    return {
+    resultat = {
         "version": VERSION_FORMAT,
         "images": [str(c) for c in chemins],
         "moteur": getattr(moteur, "nom", type(moteur).__name__),
@@ -125,10 +167,14 @@ def analyser(
         "dosages_illisibles": champs.dosages_illisibles,
         "lot": champs.lot,
         "peremption": champs.peremption,
-        "desaccords": trouver_desaccords(vues, champs),
+        "desaccords": desaccords,
         "confiance": {"globale": round(globale, 3), **champs.confiances},
         "texte_brut": "\n".join(ligne.texte for ligne in lignes),
     }
+    if details:
+        resultat["zones"] = zones
+        resultat["durees"] = {k: round(v, 2) for k, v in durees.items()}
+    return resultat
 
 
 def lire_noms(chemin: str | None) -> list[str] | None:

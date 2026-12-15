@@ -289,6 +289,25 @@ class Preparation:
         }
 
 
+def avancement(preparation: Preparation) -> dict:
+    """Résumé d'un bac pour la vue d'ensemble."""
+    lignes = preparation.etat["lignes"]
+    attente = len(preparation.etat["en_attente"])
+    valide = sum(l["valide"] for l in lignes)
+    if attente:
+        etat = "A_VERIFIER"
+    elif preparation.bilan()["terminee"]:
+        etat = "COMPLET"
+    else:
+        etat = "EN_COURS" if valide else "A_COMMENCER"
+    return {
+        "etat": etat,
+        "valide": valide,
+        "attendu": sum(l["attendu"] or 0 for l in lignes),
+        "en_attente": attente,
+    }
+
+
 def nouvelle_preparation(prescription: dict, dossier: str | Path | None = None) -> Preparation:
     """Repart de zéro. L'ancien état est gardé dans le sous-dossier archives/."""
     chemin = _chemin(prescription["patient_id"], dossier)
@@ -308,7 +327,7 @@ def _a_verifier(decision: dict, code: str, message: str) -> dict:
 
 
 def _decision_humaine(decision, statut, operateur, motif, saisie, **champs) -> dict:
-    message = f"par {operateur.strip()}, motif : {motif.strip()}"
+    message = f"décision opérateur, par {operateur.strip()}, motif : {motif.strip()}"
     message += "".join(f", {s}" for s in saisie)
     message += f" (contrôle du {decision.get('horodatage')} : {decision['statut']})"
     raison = {"code": "DECISION_HUMAINE", "gravite": A_VERIFIER, "message": message}

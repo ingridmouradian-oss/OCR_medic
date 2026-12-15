@@ -6,6 +6,7 @@ import threading
 import numpy as np
 import pytest
 
+from poste import direct
 from poste.cameras import Cameras, DossierImages, ErreurCamera
 from poste.poste import Poste, main
 from poste.protocole import CarteClavier, CarteSerie
@@ -290,3 +291,47 @@ def test_commande_exige_un_port_ou_la_simulation(capsys):
     with pytest.raises(SystemExit):
         main(["--patient", "P003.json"])
     assert "--simulation-carte" in capsys.readouterr().err
+
+
+# --- Affichage en direct ----------------------------------------------------
+
+
+def test_direct_montre_la_phase_puis_la_decision(tmp_path):
+    vues = []
+
+    def controler(images):
+        vues.append(direct.lire(tmp_path / "direct"))
+        return decision("CONFORME")
+
+    c, port, _ = carte(b"OBJET\n", b"PRET\n")
+    p = poste(tmp_path, c, controler, dossier_direct=tmp_path / "direct")
+    p.tourner(1)
+    assert vues[0]["phase"] == direct.ANALYSE and vues[0]["decision"] is None
+    etat = direct.lire(tmp_path / "direct")
+    assert (etat["phase"], etat["patient_id"]) == (direct.ATTENTE, "P003")
+    assert etat["decision"]["statut"] == "CONFORME"
+    p.fermer()
+    assert direct.lire(tmp_path / "direct")["phase"] == direct.ARRET
+
+
+def test_direct_montre_a_verifier_si_la_trace_echoue(tmp_path):
+    c, port, _ = carte()
+    p = poste(tmp_path, c, lambda i: decision("CONFORME"), dossier_direct=tmp_path / "direct")
+    p.journal = tmp_path  # un dossier : écriture impossible
+    p.traiter_objet()
+    assert port.ecrit == [b"V\n"]
+    assert direct.lire(tmp_path / "direct")["decision"]["statut"] == "A_VERIFIER"
+
+
+def test_direct_impossible_ne_change_pas_la_reponse(tmp_path):
+    (tmp_path / "fichier").write_text("x")
+    c, port, _ = carte()
+    poste(tmp_path, c, lambda i: decision("CONFORME"),
+          dossier_direct=tmp_path / "fichier").traiter_objet()  # fmt: skip
+    assert port.ecrit == [b"C\n"]
+
+
+def test_direct_absent_ou_illisible(tmp_path):
+    assert direct.lire(tmp_path) is None
+    direct.chemin(tmp_path).write_text("[]")
+    assert direct.lire(tmp_path) is None

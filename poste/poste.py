@@ -16,6 +16,7 @@ Exemples :
 import argparse
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as DelaiDepasse
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from typing import Callable
 from ia_integration.referentiel import RACINE
 from ia_integration.tracabilite import JOURNAL, enregistrer
 
+from . import direct
 from .cameras import Cameras, DossierImages, ErreurCamera
 from .protocole import A_VERIFIER, CONFORME, CarteClavier, CarteSerie
 
@@ -70,6 +72,7 @@ class Poste:
         delai_pret: float = 30.0,
         afficher: Callable[[str], None] = print,
         preparation=None,
+        dossier_direct: Path | None = None,
     ):
         self.carte = carte
         self.cameras = cameras
@@ -80,6 +83,8 @@ class Poste:
         self.delai_analyse = delai_analyse
         self.delai_pret = delai_pret
         self.afficher = afficher
+        self.dossier_direct = dossier_direct  # affichage en direct (None : aucun)
+        self._derniere = None  # dernière décision, montrée par l'interface
         self.preparation = preparation  # compteur par ligne (None : pas de suivi)
         self._executeur = ThreadPoolExecutor(max_workers=1)
         self._en_retard = None  # analyse qui a dépassé son délai et tourne encore
@@ -104,6 +109,7 @@ class Poste:
     def traiter_objet(self) -> Resultat:
         dossier = self.dossier_captures / _maintenant().strftime("%Y-%m-%d_%H-%M-%S_%f")
         images: list[Path] = []
+        self._montrer(direct.ANALYSE)
         try:
             images = self.cameras.capturer(dossier)
             decision = self._analyser(images)
@@ -134,17 +140,29 @@ class Poste:
                 # L'unité part à vérifier : elle quitte le compteur pour la file.
                 self._annuler_comptage(decision)
                 raison = {"code": "TRACE_IMPOSSIBLE", "gravite": "A_VERIFIER", "message": detail}
-                self._compter(decision | {"statut": "A_VERIFIER", "raisons": [raison]})
+                decision = decision | {"statut": "A_VERIFIER", "raisons": [raison]}
+                decision.pop("compteur", None)
+                self._compter(decision)
         try:
             self.carte.envoyer(code)
         except Exception:  # la carte n'a pas accepté l'unité : ne pas la compter
             if code == CONFORME:
                 self._annuler_comptage(decision)
             raise
+        self._derniere = decision
+        self._montrer(direct.ATTENTE)
         compteur = decision.get("compteur")
         if code == CONFORME and compteur:
             detail = f"{compteur['nom']} {compteur['valide']}/{compteur['attendu']}"
         return Resultat(code, statut, detail, dossier)
+
+    def _montrer(self, phase: str) -> None:
+        if self.dossier_direct is None:
+            return
+        try:
+            direct.ecrire(self.dossier_direct, self.patient_id, phase, self._derniere)
+        except Exception as e:  # simple affichage : ne jamais gêner le contrôle
+            self.afficher(f"Affichage en direct impossible : {e}")
 
     def _compter(self, decision: dict) -> dict:
         """Compte l'unité, ou la met en attente d'une décision humaine."""
@@ -161,6 +179,7 @@ class Poste:
     def tourner(self, cycles: int | None = None) -> int:
         """Boucle principale. Renvoie le nombre d'objets traités."""
         n = 0
+        self._montrer(direct.ATTENTE)
         while cycles is None or n < cycles:
             if not self.carte.attendre_objet():
                 break
@@ -173,12 +192,13 @@ class Poste:
         return n
 
     def fermer(self) -> None:
+        self._montrer(direct.ARRET)
         self._executeur.shutdown(wait=False, cancel_futures=True)
         self.cameras.fermer()
         self.carte.fermer()
 
 
-def creer_controleur(prescription: dict, referentiel, moteur) -> Callable:
+def creer_controleur(prescription: dict, referentiel, moteur, seuils=None) -> Callable:
     from ia_integration.verification import verifier
     from vision_ocr.pipeline import analyser
 
@@ -186,18 +206,30 @@ def creer_controleur(prescription: dict, referentiel, moteur) -> Callable:
 
     def controler(images: list[Path]) -> dict:
         with verrou:
-            lecture = analyser(images, moteur)
-        return verifier(lecture, prescription, referentiel)
+            lecture = analyser(images, moteur, details=True)
+        debut = time.perf_counter()
+        decision = verifier(lecture, prescription, referentiel, **(seuils or {}))
+        lecture["durees"]["verification"] = round(time.perf_counter() - debut, 2)
+        return decision
 
     return controler
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ia_integration import config
+
+    try:
+        reglages = config.charger()
+    except config.ErreurConfig as e:
+        print(f"Erreur : {e}", file=sys.stderr)
+        return 1
     p = argparse.ArgumentParser(prog="python -m poste", description=__doc__.split("\n")[0])
     p.add_argument("--patient", required=True, help="liste de préparation du patient (JSON)")
-    p.add_argument("--port", help="port série de la carte (COM5, /dev/ttyACM0...)")
+    p.add_argument("--port", default=reglages["port"],
+                   help="port série de la carte (COM5, /dev/ttyACM0...)")  # fmt: skip
     p.add_argument("--vitesse", type=int, default=115200, help="débit série (défaut 115200)")
-    p.add_argument("--cameras", type=int, nargs="+", default=[0], help="indices OpenCV")
+    p.add_argument("--cameras", type=int, nargs="+", default=reglages["cameras"],
+                   help="indices OpenCV")
     p.add_argument("--largeur", type=int, default=1920)
     p.add_argument("--hauteur", type=int, default=1080)
     p.add_argument("--mise-au-point", type=float, help="0 à 255 (défaut : automatique)")
@@ -208,11 +240,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="sans carte : la touche Entrée signale un objet")  # fmt: skip
     p.add_argument("--images", type=Path,
                    help="sans caméra : dossier d'images (un sous-dossier par objet)")  # fmt: skip
-    p.add_argument("--moteur", default="easyocr")
+    p.add_argument("--moteur", default=reglages["moteur"])
     p.add_argument("--referentiel", type=Path)
     p.add_argument("--journal", type=Path, default=JOURNAL)
     p.add_argument("--captures", type=Path, default=CAPTURES)
     p.add_argument("--preparations", type=Path, help="dossier des préparations en cours")
+    p.add_argument("--direct", type=Path, default=direct.DOSSIER,
+                   help="dossier relu par l'interface pour l'affichage en direct")  # fmt: skip
     p.add_argument("--nouvelle-preparation", action="store_true",
                    help="repart de zéro au lieu de reprendre la préparation en cours")  # fmt: skip
     p.add_argument("--delai-analyse", type=float, default=90.0,
@@ -248,9 +282,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     poste = Poste(
-        carte, cameras, creer_controleur(prescription, referentiel, moteur),
+        carte, cameras, creer_controleur(prescription, referentiel, moteur, config.seuils(reglages)),
         prescription["patient_id"], a.journal, a.captures, a.delai_analyse, a.delai_pret,
-        preparation=preparation,
+        preparation=preparation, dossier_direct=a.direct,
     )  # fmt: skip
     print(f"Poste prêt (patient {prescription['patient_id']}). Ctrl+C pour arrêter.")
     if preparation.reprise:

@@ -16,7 +16,9 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | `vision_ocr` : prétraitement, OCR (EasyOCR, Tesseract), fusion des vues, extraction | Fait |
 | `vision_ocr` : OCR avec PaddleOCR (option) | Écrit, **pas encore validé** (modèles non téléchargés) |
 | `ia_integration` : référentiel, identification, vérification, traçabilité | Fait |
-| `ia_integration` : interface Streamlit | Fait |
+| `ia_integration` : interface PharmaCheck (Streamlit), modes Pharmacien et Expert | Fait |
+| Vue d'ensemble des bacs (un bac = un patient) | Fait |
+| Affichage en direct du poste dans l'interface | Fait, testé avec le poste en simulation |
 | `ia_integration` : IA de secours (API Anthropic) | **Non retenue pour le projet** ; code présent, désactivé par défaut |
 | Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
@@ -93,57 +95,47 @@ Lancer les commandes depuis la racine du dépôt, avec l'environnement activé.
 streamlit run ia_integration/app.py
 ```
 
-1. Choisir le patient.
-2. Prendre une photo du dessus, puis du dessous du **même** médicament avec la webcam
-   (ou choisir « Fichiers » pour déposer des photos).
-3. Lancer le contrôle. Le résultat s'affiche en grand, avec la raison en clair.
-4. Passer à l'unité suivante, même si la précédente est à vérifier : elle attend dans
-   l'onglet « À vérifier ».
+L'interface s'appelle **PharmaCheck**. Un **bac** contient les médicaments d'un patient.
 
-Les barres en haut montrent l'avancement de chaque médicament de la liste.
+1. **Tous les bacs** (page d'accueil) : avancement de chaque bac, unités à vérifier, état du
+   poste de contrôle. « Ouvrir ce bac » affiche le détail.
+2. **Un bac** : à gauche, une carte par médicament de la liste (« 2/3 », en vert quand la
+   ligne est complète). À droite, le dernier contrôle en grand, puis les onglets
+   « À vérifier », « Bilan » et « Historique ». « Changer de patient » revient aux bacs.
 
-La webcam passe par le navigateur, en 1920 × 1080 si elle le permet : cela marche aussi
-quand l'application tourne sous WSL. Le navigateur demande l'autorisation la première
-fois ; s'il y a plusieurs caméras, on choisit la bonne dans ses réglages. Ouvrir
-l'application par `http://localhost:8501` : les navigateurs bloquent la caméra sur une
-adresse réseau sans HTTPS.
+L'interface relit le dernier contrôle écrit par le poste (`data/poste/direct.json`) et se
+met à jour toute seule. Lancer le poste à part, sur la même machine et depuis le même
+dossier (voir [Poste de contrôle](#poste-de-contrôle-carte-caméras-tri)). Pendant une
+analyse, l'ancien résultat est masqué.
 
-L'onglet « Bilan » résume la préparation en cours (voir
-[Suivre une préparation](#suivre-une-préparation)). L'onglet « Historique » affiche les contrôles déjà faits. Les listes de préparation sont
-des fichiers JSON dans `ia_integration/donnees/patients/` (patients fictifs). Celles de
-vrais patients vont dans `data/patients/`, qui n'est pas versionné.
+**Deux modes d'affichage**, avec l'interrupteur en haut à droite. Ils ne changent que ce
+qui est montré, jamais la décision :
 
-### Contrôler un médicament (ligne de commande)
-
-```bash
-python -m ia_integration.controle --patient ia_integration/donnees/patients/P001.json data/actisoufre/*.jpg
-```
-
-Extrait de la sortie (photos de l'Actisoufre, le 15/12/2026) :
-
-```json
-{
-  "statut": "NON_CONFORME",
-  "raisons": [
-    {"code": "DOSAGE_NON_CONFIRME", "gravite": "A_VERIFIER",
-     "message": "Dose non retrouvée : 4 mg/10 ml + 50 mg/10 ml ; illisible : 4Oomg, 50.COmg"},
-    {"code": "PERIME", "gravite": "NON_CONFORME", "message": "Périmé depuis le 01/11/2026"}
-  ],
-  "medicament": {"cis": "66047164", "nom": "ACTISOUFRE", "dosage": "4 mg/50 mg par 10 ml",
-                 "forme": "suspension buvable ou pour instillation", "score": 0.9}
-}
-```
-
-| Option | Effet |
+| Mode | Contenu |
 |---|---|
-| `--lecture fichier.json` | Utilise une lecture déjà produite par `vision_ocr`, au lieu de relancer l'OCR |
-| `--moteur` | `easyocr` (par défaut), `tesseract` ou `paddleocr` |
-| `--ia` | Fait relire les photos par l'IA de secours si la lecture OCR est incomplète |
-| `--referentiel` | Autre référentiel (CSV `cis,nom,dosage,forme`, ou `CIS_bdpm.txt`) |
-| `--sans-journal` | N'écrit rien dans le journal de traçabilité |
+| Pharmacien (par défaut) | Statut et raison en clair, photos, champs lus, décisions manuelles, bilan, historique simplifié du patient. Ni score, ni texte OCR, ni réglage |
+| Expert (code) | En plus : zones de texte encadrées, confiances, texte OCR brut, 3 meilleurs candidats, temps par étape, réglages, historique complet et export CSV |
 
-Chaque contrôle est ajouté à `data/tracabilite.csv`. Ce fichier contient des
-identifiants de patients : il n'est pas versionné et ne doit pas être partagé.
+Le code du mode Expert est `1234` par défaut. Il évite une fausse manœuvre, ce n'est
+**pas une protection** : il est écrit en clair dans `ia_integration/config_defaut.json`.
+Pour le changer, créer `data/config.json` avec `{"code_expert": "..."}`.
+
+**Réglages** (mode Expert), enregistrés dans `data/config.json` (non versionné) : moteur
+OCR, seuils, caméras et port série. Le poste les prend en compte à son prochain démarrage ;
+ses options en ligne de commande restent prioritaires. Les seuils ne peuvent être que
+durcis : une confiance minimale sous 0,5 ou un délai de péremption sous 3 mois est refusé.
+
+**Essais sans le poste.** Dans les Réglages, choisir la source « Fichiers » ou « Webcam du
+navigateur », puis « Lancer le contrôle » dans l'onglet « Contrôle ». La webcam passe par le
+navigateur, en 1920 × 1080 si elle le permet, même quand l'application tourne sous WSL.
+Ouvrir l'application par `http://localhost:8501` : les navigateurs bloquent la caméra sur
+une adresse réseau sans HTTPS.
+
+Les listes de préparation sont des fichiers JSON dans `ia_integration/donnees/patients/`
+(patients fictifs). Celles de vrais patients vont dans `data/patients/`, qui n'est pas
+versionné.
+
+Les couleurs sont regroupées dans `ia_integration/theme.py` et `.streamlit/config.toml`.
 
 ### Suivre une préparation
 
@@ -168,12 +160,12 @@ photos ne comptent qu'une fois, même après un second clic.
 **Unités à vérifier.** Les unités A_VERIFIER et NON_CONFORME, venues de l'interface ou du
 poste, vont dans une file d'attente et ne bloquent pas la suite. Dans l'onglet
 « À vérifier », une personne reprend l'unité, la compare à sa photo, puis :
-- **l'accepte** : elle confirme le médicament de la liste, corrige au besoin le lot et la
-  péremption, et l'unité est comptée (« dont à la main » dans le bilan) ;
-- ou **l'écarte** : l'unité n'est pas comptée.
+- **la valide manuellement** : elle confirme le médicament de la liste, corrige au besoin le lot et la
+  péremption, et l'unité est comptée (« dont manuel » dans le bilan) ;
+- ou **la rejette** : l'unité n'est pas comptée.
 
 Le nom de la personne et le motif sont obligatoires. La décision ajoute une ligne au
-journal (`ACCEPTE_A_LA_MAIN` ou `ECARTE_A_LA_MAIN`) ; la ligne du contrôle d'origine n'est
+journal (`ACCEPTE_A_LA_MAIN` ou `ECARTE_A_LA_MAIN`), avec la mention « décision opérateur » ; la ligne du contrôle d'origine n'est
 pas modifiée. Une unité NON_CONFORME, périmée ou en trop ne peut pas être acceptée. Tant
 qu'une unité attend, la préparation n'est pas complète.
 
@@ -213,6 +205,7 @@ python -m poste --patient ia_integration/donnees/patients/P003.json --simulation
 | `--delai-pret` | Attente maximale de `PRET` (30 s) |
 | `--cycles N` | S'arrêter après N objets |
 | `--nouvelle-preparation` | Remet les compteurs à zéro au lieu de reprendre la préparation |
+| `--direct dossier/` | Dossier relu par l'interface pour l'affichage en direct (`data/poste/`) |
 | `--preparations dossier/` | Dossier des préparations en cours (`data/preparations/`) |
 
 **Sécurité.**
@@ -315,7 +308,7 @@ en priorité.
 pytest
 ```
 
-362 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+388 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -585,12 +578,15 @@ ia_integration/             Pôle IA et intégration : de la lecture à la déci
   tracabilite.py            Journal CSV des contrôles
   llm_secours.py            IA de secours (optionnelle)
   controle.py               Commande de contrôle complète
-  app.py                    Interface Streamlit
+  app.py                    Interface PharmaCheck (Streamlit)
+  theme.py                  Couleurs, CSS et blocs HTML de l'interface
+  config.py                 Réglages communs à l'interface et au poste
   evaluer.py                Évaluation de la chaîne complète
   donnees/                  Référentiel d'exemple, patients fictifs
 poste/                      Poste de contrôle : boucle carte -> caméras -> décision
   protocole.py              Dialogue série avec la carte (et simulation clavier)
   cameras.py                Webcams OpenCV (et simulation par dossier d'images)
+  direct.py                 Dernier contrôle, relu par l'interface
   poste.py                  Boucle de tri et commande python -m poste
   tester_camera.py          Liste les webcams, capture de test, réglages
 optique/                    Pôle optique

@@ -86,7 +86,9 @@ def lignes_correspondantes(prescription: dict, noms: list[str]) -> list[dict]:
 # --- Contrôles --------------------------------------------------------------
 
 
-def _controler_dosage(lecture: dict, attendues, raisons: list[Raison]) -> dict:
+def _controler_dosage(
+    lecture: dict, attendues, raisons: list[Raison], seuil: float
+) -> dict:
     """Ajoute les raisons liées au dosage ; renvoie le détail pour l'affichage."""
     illisibles = lecture.get("dosages_illisibles") or []
     toutes = doses_lues(lecture)
@@ -118,7 +120,7 @@ def _controler_dosage(lecture: dict, attendues, raisons: list[Raison]) -> dict:
         confiance = min(
             max(conf for d, conf in toutes if correspond(a, d)) for a in attendues
         )
-        if confiance < SEUIL_CONFIANCE:
+        if confiance < seuil:
             raisons.append(Raison("CONFIANCE_FAIBLE", A_VERIFIER,
                                   f"Dosage lu avec une confiance faible ({attendu})"))  # fmt: skip
     elif not c.manquantes:
@@ -158,7 +160,9 @@ def _controler_presentation(ident: dict, ligne: dict, raisons: list[Raison]):
                               f"({candidat['forme']}) ; prescrit : {ligne['dosage']}"))  # fmt: skip
 
 
-def _controler_peremption(lecture: dict, aujourdhui: date, raisons: list[Raison]):
+def _controler_peremption(
+    lecture: dict, aujourdhui: date, raisons: list[Raison], delai_mois: int
+):
     fin = fin_de_validite(lecture.get("peremption"))
     if fin is None:
         raisons.append(Raison("PEREMPTION_ILLISIBLE", A_VERIFIER,
@@ -166,13 +170,13 @@ def _controler_peremption(lecture: dict, aujourdhui: date, raisons: list[Raison]
     elif fin < aujourdhui:
         raisons.append(Raison("PERIME", NON_CONFORME,
                               f"Périmé depuis le {fin:%d/%m/%Y}"))  # fmt: skip
-    elif fin < ajouter_mois(aujourdhui, DELAI_PEREMPTION_MOIS):
+    elif fin < ajouter_mois(aujourdhui, delai_mois):
         raisons.append(Raison("PEREMPTION_PROCHE", A_VERIFIER,
                               f"Périme le {fin:%d/%m/%Y}, dans moins de "
-                              f"{DELAI_PEREMPTION_MOIS} mois"))  # fmt: skip
+                              f"{delai_mois} mois"))  # fmt: skip
 
 
-def _controler_lecture(lecture: dict, raisons: list[Raison]):
+def _controler_lecture(lecture: dict, raisons: list[Raison], seuil: float):
     if not lecture.get("lot"):
         raisons.append(Raison("LOT_ILLISIBLE", A_VERIFIER,
                               "Numéro de lot non lu : traçabilité impossible"))  # fmt: skip
@@ -194,7 +198,7 @@ def _controler_lecture(lecture: dict, raisons: list[Raison]):
         elif (
             source == "ocr"
             and lecture.get(champ)
-            and confiances.get(champ, 0.0) < SEUIL_CONFIANCE
+            and confiances.get(champ, 0.0) < seuil
         ):
             raisons.append(Raison("CONFIANCE_FAIBLE", A_VERIFIER,
                                   f"{champ} lu avec une confiance faible "
@@ -212,8 +216,13 @@ def verifier(
     prescription: dict,
     referentiel: list[Medicament],
     aujourdhui: date | None = None,
+    seuil_confiance: float = SEUIL_CONFIANCE,
+    delai_peremption_mois: int = DELAI_PEREMPTION_MOIS,
 ) -> dict:
-    """Décision complète pour une lecture (JSON de vision_ocr)."""
+    """Décision complète pour une lecture (JSON de vision_ocr).
+
+    Les seuils viennent des réglages (config.py), qui ne peuvent que les durcir.
+    """
     valider_prescription(prescription)
     aujourdhui = aujourdhui or date.today()
     raisons: list[Raison] = []
@@ -245,7 +254,7 @@ def verifier(
                 lire_doses(candidat["dosage"]) if candidat else []
             )
             r: list[Raison] = []
-            detail = _controler_dosage(lecture, attendues, r)
+            detail = _controler_dosage(lecture, attendues, r, seuil_confiance)
             _controler_presentation(ident, possible, r)
             essais.append((possible, detail, r))
         ligne, detail_dosage, raisons_dosage = min(
@@ -253,8 +262,8 @@ def verifier(
         )
         raisons += raisons_dosage
 
-    _controler_peremption(lecture, aujourdhui, raisons)
-    _controler_lecture(lecture, raisons)
+    _controler_peremption(lecture, aujourdhui, raisons, delai_peremption_mois)
+    _controler_lecture(lecture, raisons, seuil_confiance)
 
     gravites = {r.gravite for r in raisons}
     statut = (
