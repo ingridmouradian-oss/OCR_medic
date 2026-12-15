@@ -84,12 +84,12 @@ def test_commande_complete(tmp_path, monkeypatch, capsys):
     r = json.loads(capsys.readouterr().out)
     assert list(r) == [
         "version", "images", "moteur", "nom", "dosage", "dosages",
-        "dosages_illisibles", "lot", "peremption", "confiance", "texte_brut",
+        "dosages_illisibles", "lot", "peremption", "desaccords", "confiance", "texte_brut",
     ]  # fmt: skip
     assert (r["nom"], r["dosage"], r["lot"], r["peremption"]) == (
         "ZENTAROL", "500 mg", "A1234", "2027-05",
     )  # fmt: skip
-    assert r["images"] == images and r["version"] == "1.0"
+    assert r["images"] == images and r["version"] == "1.1" and r["desaccords"] == []
 
 
 def test_image_absente(monkeypatch, capsys):

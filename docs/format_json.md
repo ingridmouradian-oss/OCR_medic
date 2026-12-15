@@ -1,10 +1,10 @@
-# Format JSON échangé entre `vision_ocr` et `ia_integration` (version 1.0)
+# Format JSON échangé entre `vision_ocr` et `ia_integration` (version 1.1)
 
 ## Lecture (sortie de `python -m vision_ocr.pipeline`)
 
 ```json
 {
-  "version": "1.0",
+  "version": "1.1",
   "images": ["data/actisoufre/4.jpg", "data/actisoufre/3.jpg"],
   "moteur": "easyocr",
   "nom": "Actisoufre",
@@ -13,6 +13,7 @@
   "dosages_illisibles": ["4Oomg", "50.COmg"],
   "lot": "PA 170",
   "peremption": "2026-11-01",
+  "desaccords": [],
   "confiance": {"globale": 0.93, "nom": 0.98, "dosage": 0.0, "lot": 0.98, "peremption": 0.99},
   "texte_brut": "ACTISOUFRE\n..."
 }
@@ -29,6 +30,7 @@
 | `dosages_illisibles` | Texte brut des quantités qui ressemblent à une dose mais ne se lisent pas. |
 | `lot` | Numéro de lot, sinon `null`. |
 | `peremption` | Format ISO : `AAAA-MM`, ou `AAAA-MM-JJ` quand le jour est imprimé. Une date `AAAA-MM` est valable jusqu'au dernier jour du mois. |
+| `desaccords` | Valeurs incompatibles entre les photos, par exemple `[{"champ": "dosage", "valeurs": ["1000 mg", "500 mg"]}]`. Vide si tout concorde. Absent en version 1.0. |
 | `confiance` | Confiance de 0 à 1 par champ. Un champ absent vaut 0. |
 | `texte_brut` | Texte reconstitué, toutes vues fusionnées. `?` marque un désaccord entre vues. |
 
@@ -93,6 +95,7 @@ sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
 | `PEREMPTION_PROCHE` | A_VERIFIER | Péremption dans moins de 3 mois. |
 | `PEREMPTION_ILLISIBLE` | A_VERIFIER | Date non lue. |
 | `LOT_ILLISIBLE` | A_VERIFIER | Lot non lu : traçabilité impossible. |
+| `DESACCORD_VUES` | A_VERIFIER | Deux photos du même médicament donnent un lot, une péremption ou une dose différents. |
 | `CONFIANCE_FAIBLE` | A_VERIFIER | Champ lu avec une confiance inférieure à 0,5. |
 | `LECTURE_IA_SEULE` | A_VERIFIER | Valeur lue seulement par l'IA de secours. |
 | `DESACCORD_OCR_IA` | A_VERIFIER | L'OCR et l'IA de secours ne lisent pas la même chose. |

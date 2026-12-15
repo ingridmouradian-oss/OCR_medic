@@ -176,6 +176,10 @@ def _controler_lecture(lecture: dict, raisons: list[Raison]):
     if not lecture.get("lot"):
         raisons.append(Raison("LOT_ILLISIBLE", A_VERIFIER,
                               "Numéro de lot non lu : traçabilité impossible"))  # fmt: skip
+    for d in lecture.get("desaccords") or []:
+        raisons.append(Raison("DESACCORD_VUES", A_VERIFIER,
+                              f"Les photos se contredisent ({d['champ']}) : "
+                              f"{' / '.join(d['valeurs'])}"))  # fmt: skip
     sources = lecture.get("sources") or {}
     confiances = lecture.get("confiance") or {}
     for champ in ("lot", "peremption"):

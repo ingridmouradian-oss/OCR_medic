@@ -171,6 +171,9 @@ python -m poste --patient ia_integration/donnees/patients/P003.json --simulation
 - La traçabilité est écrite avant la réponse. Si elle ne peut pas l'être, la réponse
   est `V`.
 - EasyOCR est chargé une seule fois, au démarrage.
+- **Deux caméras :** si le dessus et le dessous se contredisent (lot, péremption ou
+  dose), la réponse est `V`, même si une des deux faces est moins bien lue. Vérifié
+  avec des textes simulés, pas encore avec deux vraies caméras.
 
 #### Régler la webcam
 
@@ -262,7 +265,7 @@ en priorité.
 pytest
 ```
 
-240 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+268 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise

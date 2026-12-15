@@ -14,8 +14,8 @@ import numpy as np
 from .extraction import CHAMPS, Ligne, extraire
 
 # Version du format JSON échangé avec ia_integration (voir docs/format_json.md).
-VERSION_FORMAT = "1.0"
-from .multivues import fusionner
+VERSION_FORMAT = "1.1"
+from .multivues import fusionner, trouver_desaccords
 from .ocr import (
     MOTEURS,
     Lecture,
@@ -125,6 +125,7 @@ def analyser(
         "dosages_illisibles": champs.dosages_illisibles,
         "lot": champs.lot,
         "peremption": champs.peremption,
+        "desaccords": trouver_desaccords(vues, champs),
         "confiance": {"globale": round(globale, 3), **champs.confiances},
         "texte_brut": "\n".join(ligne.texte for ligne in lignes),
     }

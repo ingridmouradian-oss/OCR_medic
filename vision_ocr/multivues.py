@@ -7,20 +7,27 @@ Sur une ampoule, chaque vue ne montre qu'une partie du texte :
 2. Dans la zone commune, chaque vue vote pour chaque caractère, avec un poids
    égal à sa confiance. Sans majorité nette, le caractère devient « ? », et
    extraction.py refusera la valeur.
+3. Le vote peut faire disparaître une vraie contradiction (dessus « 1000 mg »,
+   dessous « 500 mg »). `trouver_desaccords` relit donc chaque vue seule et
+   signale les valeurs incompatibles.
 """
 
+import re
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz
 from rapidfuzz.distance import Levenshtein
 
-from .extraction import MAJORITE, Ligne
+from .extraction import MAJORITE, Champs, Ligne, extraire
 
 RECOUVREMENT_MIN = 4  # caractères communs exigés pour relier deux fragments
 SIMILARITE_MIN = 80  # sur 100
 # Le premier et le dernier caractère d'un fragment sont souvent coupés par le
 # bord de l'ampoule : leur vote compte moins.
 POIDS_BORD = 0.25
+# Confiance à partir de laquelle une valeur lue sur une seule vue peut en
+# contredire une autre. Volontairement basse : dans le doute, on vérifie.
+CONFIANCE_DESACCORD = 0.3
 
 
 @dataclass
@@ -154,3 +161,49 @@ def fusionner(vues: list[list[Ligne]]) -> list[Ligne]:
                 pris_j.add(j)
         consensus += [_Consensus(l) for j, l in enumerate(vue) if j not in pris_j]
     return [c.ligne() for c in consensus]
+
+
+def _compatibles(champ: str, a: str, b: str) -> bool:
+    if champ == "lot":  # un lot coupé par le bord d'une ampoule reste compatible
+        a, b = (re.sub(r"[^A-Z0-9]", "", x.upper()) for x in (a, b))
+        return a in b or b in a
+    # « 2026-11 » et « 2026-11-01 », « 10 mg » et « 10 mg/2 ml »
+    return any(
+        long == court or long.startswith((court + "-", court + "/"))
+        for court, long in ((a, b), (b, a))
+    )
+
+
+def trouver_desaccords(vues: list[list[Ligne]], fusion: Champs) -> list[dict]:
+    """Valeurs incompatibles entre les vues : [{"champ", "valeurs"}].
+
+    Lot et péremption : deux vues donnent des valeurs différentes. Dosage : une
+    dose lue sur une vue a disparu du résultat fusionné (deux doses différentes
+    peuvent être normales : plusieurs principes actifs, concentration).
+    """
+    if len(vues) < 2:
+        return []
+    par_vue = [extraire(vue) for vue in vues]
+    resultat = []
+    for champ in ("lot", "peremption"):
+        valeurs = []
+        for c in par_vue:
+            v = getattr(c, champ)
+            if v and c.confiances[champ] >= CONFIANCE_DESACCORD and v not in valeurs:
+                valeurs.append(v)
+        if any(not _compatibles(champ, a, b) for a in valeurs for b in valeurs):
+            resultat.append({"champ": champ, "valeurs": valeurs})
+    gardees = [d["valeur"] for d in fusion.dosages]
+    perdues = []
+    for c in par_vue:
+        for d in c.dosages:
+            v = d["valeur"]
+            if (
+                d["confiance"] >= CONFIANCE_DESACCORD
+                and v not in perdues
+                and not any(_compatibles("dosage", v, g) for g in gardees)
+            ):
+                perdues.append(v)
+    if perdues:
+        resultat.append({"champ": "dosage", "valeurs": gardees + perdues})
+    return resultat
