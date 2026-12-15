@@ -10,22 +10,22 @@ def champs(*textes, noms=None):
 @pytest.mark.parametrize(
     "texte, attendu",
     [
-        ("EXP 05/2027", "05/2027"),
-        ("EXP: 05-27", "05/2027"),
-        ("PER 05.2027", "05/2027"),
-        ("PER. 5/27", "05/2027"),
-        ("EXP 2027-05", "05/2027"),
-        ("EXP MAI 2027", "05/2027"),
-        ("EXP JUIL. 2027", "07/2027"),
-        ("EXP 052027", "05/2027"),
-        ("EXP 31/05/2027", "31/05/2027"),
-        ("EXP: 01/11/26", "01/11/2026"),  # JJ/MM/AA
-        ("EXP O5/2O27", "05/2027"),  # O lu à la place de 0
-        ("EXP\n05 2027", "05/2027"),
-        ("FAB 05/2024 EXP 05/2027", "05/2027"),
-        ("EXP 05/2027 FAB 05/2024", "05/2027"),
-        ("LOT EXP\nA1234 05/2027", "05/2027"),
-        ("A1234 05/2027", "05/2027"),  # sans étiquette
+        ("EXP 05/2027", "2027-05"),
+        ("EXP: 05-27", "2027-05"),
+        ("PER 05.2027", "2027-05"),
+        ("PER. 5/27", "2027-05"),
+        ("EXP 2027-05", "2027-05"),
+        ("EXP MAI 2027", "2027-05"),
+        ("EXP JUIL. 2027", "2027-07"),
+        ("EXP 052027", "2027-05"),
+        ("EXP 31/05/2027", "2027-05-31"),
+        ("EXP: 01/11/26", "2026-11-01"),  # JJ/MM/AA
+        ("EXP O5/2O27", "2027-05"),  # O lu à la place de 0
+        ("EXP\n05 2027", "2027-05"),
+        ("FAB 05/2024 EXP 05/2027", "2027-05"),
+        ("EXP 05/2027 FAB 05/2024", "2027-05"),
+        ("LOT EXP\nA1234 05/2027", "2027-05"),
+        ("A1234 05/2027", "2027-05"),  # sans étiquette
         ("A1234 12 26", None),  # trop ambigu sans étiquette
         ("EXP 13/2027", None),
         ("EXP 05/202?", None),
@@ -110,6 +110,24 @@ def test_nom_sans_liste():
     r = champs("COMPRIME", "ZENTAROL 500 mg", "LOT A1234")
     assert r.nom == "ZENTAROL"
     assert r.confiances["nom"] < 1
+
+
+def test_dosages_multiples():
+    r = champs("Monosulfure de sodium 4.00mg", "levure 50.00mg", "pour 10.00 ml")
+    assert r.dosage is None  # deux principes actifs : pas de dosage unique
+    assert [d["valeur"] for d in r.dosages] == ["4 mg", "50 mg", "10 ml"]
+    assert r.dosages_illisibles == []
+
+
+def test_dosages_illisibles_signales():
+    r = champs("sodium 4Oomg", "levure 50.COmg", "pour 10.00 mL", "LOT A1")
+    assert [d["valeur"] for d in r.dosages] == ["10 ml"]
+    assert r.dosages_illisibles == ["4Oomg", "50.COmg"]
+
+
+def test_dosages_sans_doublon():
+    r = extraire([Ligne.uniforme("500 mg", 0.6), Ligne.uniforme("500 mg", 0.9)])
+    assert r.dosages == [{"valeur": "500 mg", "confiance": 0.9}]
 
 
 def test_vide():

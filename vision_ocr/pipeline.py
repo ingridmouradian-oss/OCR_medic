@@ -12,6 +12,9 @@ import cv2
 import numpy as np
 
 from .extraction import CHAMPS, Ligne, extraire
+
+# Version du format JSON échangé avec ia_integration (voir docs/format_json.md).
+VERSION_FORMAT = "1.0"
 from .multivues import fusionner
 from .ocr import (
     MOTEURS,
@@ -81,7 +84,15 @@ def analyser(
     # Un champ absent compte pour 0 dans la confiance globale.
     globale = sum(champs.confiances.values()) / len(CHAMPS)
     return {
-        **{c: getattr(champs, c) for c in CHAMPS},
+        "version": VERSION_FORMAT,
+        "images": [str(c) for c in chemins],
+        "moteur": getattr(moteur, "nom", type(moteur).__name__),
+        "nom": champs.nom,
+        "dosage": champs.dosage,
+        "dosages": champs.dosages,
+        "dosages_illisibles": champs.dosages_illisibles,
+        "lot": champs.lot,
+        "peremption": champs.peremption,
         "confiance": {"globale": round(globale, 3), **champs.confiances},
         "texte_brut": "\n".join(ligne.texte for ligne in lignes),
     }

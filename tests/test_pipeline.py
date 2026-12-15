@@ -55,10 +55,14 @@ def test_commande_complete(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pipeline, "creer_moteur", lambda nom: moteur)
     assert pipeline.main(images) == 0
     r = json.loads(capsys.readouterr().out)
-    assert list(r) == ["nom", "dosage", "lot", "peremption", "confiance", "texte_brut"]
+    assert list(r) == [
+        "version", "images", "moteur", "nom", "dosage", "dosages",
+        "dosages_illisibles", "lot", "peremption", "confiance", "texte_brut",
+    ]  # fmt: skip
     assert (r["nom"], r["dosage"], r["lot"], r["peremption"]) == (
-        "ZENTAROL", "500 mg", "A1234", "05/2027",
+        "ZENTAROL", "500 mg", "A1234", "2027-05",
     )  # fmt: skip
+    assert r["images"] == images and r["version"] == "1.0"
 
 
 def test_image_absente(monkeypatch, capsys):

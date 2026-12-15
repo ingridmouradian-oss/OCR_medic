@@ -9,6 +9,10 @@ easyocr>=1.7
 pytesseract>=0.3.10
 pytest>=7.0
 
+# Pôle ia_integration
+streamlit>=1.40
+anthropic>=2.21  # IA de secours, optionnelle (version testée)
+
 # Tesseract demande aussi le programme système :
 #   sudo apt install tesseract-ocr tesseract-ocr-fra
 # PaddleOCR (optionnel) : voir requirements-paddle.txt

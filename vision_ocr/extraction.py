@@ -37,7 +37,11 @@ class Champs:
     nom: str | None = None
     dosage: str | None = None
     lot: str | None = None
-    peremption: str | None = None
+    peremption: str | None = None  # AAAA-MM, ou AAAA-MM-JJ si le jour est imprimé
+    # Toutes les doses lisibles, et le texte brut des quantités illisibles :
+    # utiles quand il y a plusieurs principes actifs (dosage vaut alors None).
+    dosages: list[dict] = field(default_factory=list)
+    dosages_illisibles: list[str] = field(default_factory=list)
     confiances: dict[str, float] = field(
         default_factory=lambda: dict.fromkeys(CHAMPS, 0.0)
     )
@@ -127,12 +131,12 @@ def _lire_date(m: re.Match) -> str | None:
     if not mois or not 1 <= mois <= 12 or not 2015 <= annee <= 2045:
         return None
     if jour is None:
-        return f"{mois:02d}/{annee}"
-    return f"{jour:02d}/{mois:02d}/{annee}" if 1 <= jour <= 31 else None
+        return f"{annee}-{mois:02d}"
+    return f"{annee}-{mois:02d}-{jour:02d}" if 1 <= jour <= 31 else None
 
 
 def normaliser_date(texte: str) -> str | None:
-    """« 5-27 », « 05/2027 », « MAI 2027 » -> « 05/2027 »."""
+    """« 5-27 », « 05/2027 », « MAI 2027 » -> « 2027-05 » (format ISO)."""
     m = _DATE.fullmatch(texte.strip())
     return _lire_date(m) if m else None
 
@@ -244,13 +248,31 @@ def normaliser_dosage(texte: str) -> str | None:
 _QUANTITE_DOUTEUSE = re.compile(r"(?<![A-Za-z])\d[\dOoCQ.,]*\s?[mM][A-Za-z]?(?![A-Za-z])")
 
 
+def _illisibles(texte: str) -> list[str]:
+    lisibles = {m.span() for m in _DOSAGE.finditer(texte) if _lire_dosage(m)}
+    return [
+        m[0]
+        for m in _QUANTITE_DOUTEUSE.finditer(texte)
+        if not any(a <= m.start() and m.end() <= b for a, b in lisibles)
+    ]
+
+
+def lister_dosages(texte: str, confiances: list[float]):
+    """Doses lisibles [{valeur, confiance}] (sans doublon) et quantités illisibles."""
+    meilleures: dict[str, float] = {}
+    for m in _DOSAGE.finditer(texte):
+        if valeur := _lire_dosage(m):
+            confiance = min(confiances[m.start() : m.end()])
+            meilleures[valeur] = max(confiance, meilleures.get(valeur, 0.0))
+    doses = [{"valeur": v, "confiance": round(c, 3)} for v, c in meilleures.items()]
+    return doses, _illisibles(texte)
+
+
 def extraire_dosage(texte: str, confiances: list[float]):
     # Une quantité illisible (« 4Oomg », « 50.00 mi ») peut être un autre
     # principe actif : renvoyer le reste donnerait un dosage incomplet.
-    lisibles = {m.span() for m in _DOSAGE.finditer(texte) if _lire_dosage(m)}
-    for m in _QUANTITE_DOUTEUSE.finditer(texte):
-        if not any(a <= m.start() and m.end() <= b for a, b in lisibles):
-            return None, 0.0
+    if _illisibles(texte):
+        return None, 0.0
     # Priorité : concentration ou association (mg/ml), puis masse ou %,
     # puis volume seul (souvent la contenance de l'ampoule).
     groupes: tuple[list, list, list] = ([], [], [])
@@ -332,4 +354,5 @@ def extraire(lignes: list[Ligne], noms_connus: list[str] | None = None) -> Champ
     }.items():
         setattr(resultat, champ, valeur)
         resultat.confiances[champ] = round(confiance, 3)
+    resultat.dosages, resultat.dosages_illisibles = lister_dosages(texte, confiances)
     return resultat

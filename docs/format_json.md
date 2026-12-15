@@ -1,0 +1,98 @@
+# Format JSON échangé entre `vision_ocr` et `ia_integration` (version 1.0)
+
+## Lecture (sortie de `python -m vision_ocr.pipeline`)
+
+```json
+{
+  "version": "1.0",
+  "images": ["data/actisoufre/4.jpg", "data/actisoufre/3.jpg"],
+  "moteur": "easyocr",
+  "nom": "Actisoufre",
+  "dosage": null,
+  "dosages": [{"valeur": "10 ml", "confiance": 0.91}],
+  "dosages_illisibles": ["4Oomg", "50.COmg"],
+  "lot": "PA 170",
+  "peremption": "2026-11-01",
+  "confiance": {"globale": 0.93, "nom": 0.98, "dosage": 0.0, "lot": 0.98, "peremption": 0.99},
+  "texte_brut": "ACTISOUFRE\n..."
+}
+```
+
+| Champ | Contenu |
+|---|---|
+| `version` | Version de ce format. À changer si un champ change de sens. |
+| `images` | Chemins des photos, dans l'ordre de rotation. |
+| `moteur` | Moteur OCR utilisé. |
+| `nom` | Nom lu (ou celui de la liste `--noms` le plus proche), sinon `null`. |
+| `dosage` | Dosage unique s'il est sûr, sinon `null`. Vaut `null` dès qu'il y a plusieurs principes actifs ou une quantité illisible. |
+| `dosages` | **Toutes** les doses lisibles, sans doublon, avec leur confiance. |
+| `dosages_illisibles` | Texte brut des quantités qui ressemblent à une dose mais ne se lisent pas. |
+| `lot` | Numéro de lot, sinon `null`. |
+| `peremption` | Format ISO : `AAAA-MM`, ou `AAAA-MM-JJ` quand le jour est imprimé. Une date `AAAA-MM` est valable jusqu'au dernier jour du mois. |
+| `confiance` | Confiance de 0 à 1 par champ. Un champ absent vaut 0. |
+| `texte_brut` | Texte reconstitué, toutes vues fusionnées. `?` marque un désaccord entre vues. |
+
+### Champs ajoutés par l'IA de secours (`ia_integration/llm_secours.py`)
+
+| Champ | Contenu |
+|---|---|
+| `sources` | Pour `nom`, `lot` et `peremption` : `ocr`, `ocr+ia` (confirmé), `ia` (IA seule) ou `desaccord`. |
+| `dosages[].source` | Même chose pour chaque dose. |
+| `texte_ia` | Transcription faite par l'IA. |
+
+## Liste de préparation d'un patient
+
+```json
+{
+  "patient_id": "P001",
+  "medicaments": [
+    {"nom": "Valium", "dosage": "10 mg/2 ml", "quantite": 1},
+    {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "quantite": 2}
+  ]
+}
+```
+
+Le dosage s'écrit comme dans la base publique des médicaments. Plusieurs principes
+actifs : `4 mg/50 mg par 10 ml` ou `4 mg + 50 mg / 10 ml`.
+
+## Décision (sortie de `python -m ia_integration.controle`)
+
+```json
+{
+  "statut": "A_VERIFIER",
+  "raisons": [{"code": "DOSAGE_NON_CONFIRME", "gravite": "A_VERIFIER", "message": "..."}],
+  "medicament": {"cis": "66047164", "nom": "ACTISOUFRE", "dosage": "4 mg/50 mg par 10 ml",
+                 "forme": "suspension buvable ou pour instillation", "score": 0.95},
+  "candidats": ["... les 3 meilleurs, même format ..."],
+  "ligne_prescription": {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "quantite": 2},
+  "controle_dosage": {"attendues": [], "trouvees": [], "manquantes": [], "inexpliquees": [], "illisibles": []},
+  "patient_id": "P001",
+  "lecture": "... la lecture ci-dessus ...",
+  "source": "ocr",
+  "date_controle": "2026-12-15",
+  "horodatage": "2026-12-15T10:42:00+01:00"
+}
+```
+
+`medicament` vaut `null` si le médicament n'est pas identifié. Si seul le nom est
+sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
+
+### Codes de raison
+
+| Code | Gravité | Signification |
+|---|---|---|
+| `ABSENT_LISTE` | NON_CONFORME | Médicament identifié, absent de la liste du patient. |
+| `MAUVAIS_DOSAGE` | NON_CONFORME | Une autre dose est lue clairement par l'OCR. |
+| `PERIME` | NON_CONFORME | Date de péremption dépassée. |
+| `NON_IDENTIFIE` | A_VERIFIER | Nom absent du référentiel ou trop incertain. |
+| `PRESENTATION_INDETERMINEE` | A_VERIFIER | Nom sûr, mais plusieurs présentations possibles. |
+| `PRESENTATION_DIFFERENTE` | A_VERIFIER | Présentation identifiée différente de la ligne prescrite. |
+| `DOSAGE_NON_CONFIRME` | A_VERIFIER | Une dose attendue n'est pas retrouvée. |
+| `DOSAGE_AMBIGU` | A_VERIFIER | Doses attendues retrouvées, mais d'autres quantités sont lues. |
+| `DOSAGE_NON_VERIFIABLE` | A_VERIFIER | Aucun dosage attendu connu. |
+| `PEREMPTION_PROCHE` | A_VERIFIER | Péremption dans moins de 3 mois. |
+| `PEREMPTION_ILLISIBLE` | A_VERIFIER | Date non lue. |
+| `LOT_ILLISIBLE` | A_VERIFIER | Lot non lu : traçabilité impossible. |
+| `CONFIANCE_FAIBLE` | A_VERIFIER | Champ lu avec une confiance inférieure à 0,5. |
+| `LECTURE_IA_SEULE` | A_VERIFIER | Valeur lue seulement par l'IA de secours. |
+| `DESACCORD_OCR_IA` | A_VERIFIER | L'OCR et l'IA de secours ne lisent pas la même chose. |

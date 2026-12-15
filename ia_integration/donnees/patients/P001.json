@@ -1,0 +1,8 @@
+{
+  "patient_id": "P001",
+  "medicaments": [
+    {"nom": "Valium", "dosage": "10 mg/2 ml", "quantite": 1},
+    {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "quantite": 2},
+    {"nom": "Doliprane", "dosage": "1000 mg", "quantite": 3}
+  ]
+}
