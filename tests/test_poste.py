@@ -224,6 +224,12 @@ def test_dossier_images_sans_sous_dossier(tmp_path):
 
 class FauxCv2:
     CAP_PROP_FRAME_WIDTH, CAP_PROP_FRAME_HEIGHT = 3, 4
+    CAP_PROP_FOURCC, CAP_PROP_AUTOFOCUS, CAP_PROP_FOCUS = 6, 39, 28
+    CAP_PROP_AUTO_EXPOSURE, CAP_PROP_EXPOSURE = 21, 15
+
+    @staticmethod
+    def VideoWriter_fourcc(*lettres):
+        return "".join(lettres)
 
     def __init__(self, ouvertes=(0, 1), lecture_ok=True):
         self.ouvertes, self.lecture_ok, self.ecrites = ouvertes, lecture_ok, []
@@ -261,7 +267,15 @@ def test_cameras_une_image_par_camera(tmp_path):
     cameras = Cameras([0, 1], 1920, 1080, stabilisation=0, cv2=cv2)
     chemins = cameras.capturer(tmp_path / "objet")
     assert [c.name for c in chemins] == ["camera0.png", "camera1.png"]
-    assert cameras.captures[0][1].reglages == {3: 1920, 4: 1080}
+    reglages = cameras.captures[0][1].reglages
+    assert (reglages[3], reglages[4], reglages[6]) == (1920, 1080, "MJPG")
+    assert reglages[39] == 1 and 28 not in reglages and 15 not in reglages  # auto
+
+
+def test_cameras_reglages_manuels():
+    cameras = Cameras([0], mise_au_point=40, exposition=-6, stabilisation=0, cv2=FauxCv2())
+    reglages = cameras.captures[0][1].reglages
+    assert (reglages[39], reglages[28], reglages[15]) == (0, 40, -6)
 
 
 def test_camera_absente_ou_illisible(tmp_path):

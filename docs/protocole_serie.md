@@ -1,13 +1,19 @@
-# Protocole série entre la carte OpenRB-150 et le PC
+# Protocole série entre la carte Arduino et le PC
 
 Ce document fixe ce que la carte (pôle optique et mécanique) et le poste de contrôle
 (`python -m poste`) s'envoient. Un exemple de programme pour la carte, qui le respecte,
-est dans [optique/poste_openrb/poste_openrb.ino](../optique/poste_openrb/poste_openrb.ino).
+est dans [optique/poste_mega/poste_mega.ino](../optique/poste_mega/poste_mega.ino).
 
 ## Liaison
 
-- **Support :** câble USB de l'OpenRB-150, vu par le PC comme un port série (`COM5`
-  sous Windows, `/dev/ttyACM0` sous Linux).
+- **Carte :** Arduino Mega 2560 avec le DYNAMIXEL Shield de ROBOTIS.
+- **Support :** adaptateur USB-série (compatible 5 V) branché sur `Serial1` de la Mega :
+  TX de l'adaptateur vers la broche 19, RX vers la broche 18, GND vers GND. Le câble
+  USB de la Mega ne convient pas : le shield utilise le même port série (broches 0 et
+  1) pour les moteurs, et l'USB ne marche plus quand son commutateur est sur
+  « DYNAMIXEL ».
+- **Port à donner au poste :** celui de l'adaptateur (`COM5` sous Windows,
+  `/dev/ttyUSB0` sous Linux), pas celui de la Mega.
 - **Débit :** 115200 bauds par défaut (option `--vitesse` du poste).
 - **Format :** une ligne de texte ASCII par message, terminée par `\n`. `\r\n` est
   accepté. Les majuscules et minuscules sont acceptées à la lecture, mais il faut
@@ -73,5 +79,6 @@ Carte                                   PC
 
 - **Côté PC :** `python -m poste --simulation-carte ...`. La touche Entrée remplace
   `OBJET`, et la réponse s'affiche.
-- **Côté carte :** ouvrir le moniteur série de l'IDE Arduino (115200 bauds, fin de
+- **Côté carte :** ouvrir le moniteur série de l'IDE Arduino sur le port de
+  l'adaptateur (115200 bauds, fin de
   ligne « Nouvelle ligne »), couper la barrière, puis taper `C` ou `V`.

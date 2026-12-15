@@ -1,5 +1,6 @@
 /*
-  Poste de contrôle des médicaments : programme d'exemple pour l'OpenRB-150.
+  Poste de contrôle des médicaments : programme d'exemple pour une Arduino Mega 2560
+  avec le DYNAMIXEL Shield de ROBOTIS.
 
   Respecte docs/protocole_serie.md :
     - arrête les tapis quand la barrière infrarouge voit un objet ;
@@ -8,32 +9,46 @@
     - sans réponse à temps : bascule à droite (V), par sécurité ;
     - revient à plat, envoie "PRET" et redémarre les tapis.
 
-  Matériel supposé (à adapter dans les réglages ci-dessous) :
-    - Dynamixel XL330 en protocole 2.0, 57600 bauds (réglages d'usine) ;
-    - ID 1 : tapis d'amenée (lent), ID 2 : second tapis (rapide), mode vitesse ;
-    - ID 3 : bascule de la plaque, mode position ;
-    - barrière infrarouge sur la broche PIN_BARRIERE (sortie à 0 quand coupée).
+  Câblage :
+    - Le shield prend les broches 0 et 1 (bus Dynamixel, même port série que l'USB)
+      et la broche 2 (sens du bus). L'USB de la Mega ne sert donc qu'à téléverser.
+    - Liaison avec le PC : adaptateur USB-série (compatible 5 V) sur Serial1 :
+        adaptateur TX -> broche 19 (RX1), adaptateur RX -> broche 18 (TX1),
+        GND -> GND. C'est le port COM de l'adaptateur qu'il faut donner au poste.
+    - Barrière infrarouge : broche PIN_BARRIERE (sortie à 0 quand coupée).
 
-  Bibliothèque : Dynamixel2Arduino (gestionnaire de bibliothèques de l'IDE Arduino).
-  Carte : "ROBOTIS OpenRB-150" (gestionnaire de cartes, paquet OpenRB-150).
-  Alimentation : les XL330 demandent 5 V ; vérifier le cavalier d'alimentation.
+  ALIMENTATION, à vérifier avant de brancher les moteurs :
+    les XL330 acceptent 3,7 à 6 V (5 V conseillés). Retirer le cavalier VIN du shield
+    et l'alimenter en 5 V par son bornier. Cavalier en place avec une alimentation
+    12 V sur la Mega, les moteurs recevraient 12 V et seraient détruits.
+
+  Téléversement : commutateur du shield sur "Upload" pour téléverser par l'USB,
+  puis sur "DYNAMIXEL" pour faire tourner le programme.
+
+  Dynamixel XL330, protocole 2.0, 57600 bauds (réglage d'usine) :
+    ID 1 : tapis d'amenée (lent), ID 2 : second tapis (rapide), mode vitesse ;
+    ID 3 : bascule de la plaque, mode position.
+    Les moteurs neufs ont tous l'ID 1 : changer l'ID des deux autres, un moteur
+    branché à la fois (DYNAMIXEL Wizard ou exemple "id" de la bibliothèque).
+
+  Bibliothèque : Dynamixel2Arduino. Carte : "Arduino Mega or Mega 2560".
 
   Programme non compilé ni essayé sur la carte : à vérifier par le pôle optique.
 */
 
 #include <Dynamixel2Arduino.h>
 
-// --- Liaisons de l'OpenRB-150 -----------------------------------------------
-#define DXL_SERIAL Serial1   // bus Dynamixel
-#define PC_SERIAL  Serial    // USB vers le PC
-const int DXL_DIR_PIN = -1;  // l'OpenRB-150 gère seule le sens du bus
+// --- Liaisons (Mega 2560 + DYNAMIXEL Shield) ----------------------------------
+#define DXL_SERIAL Serial    // bus Dynamixel, imposé par le shield (broches 0 et 1)
+#define PC_SERIAL  Serial1   // PC, par l'adaptateur USB-série (broches 18 et 19)
+const int DXL_DIR_PIN = 2;   // sens du bus, imposé par le shield
 
 // --- Réglages -----------------------------------------------------------------
 const uint8_t ID_TAPIS_LENT = 1;
 const uint8_t ID_TAPIS_RAPIDE = 2;
 const uint8_t ID_BASCULE = 3;
 
-const int PIN_BARRIERE = 2;
+const int PIN_BARRIERE = 3;  // pas la 2 : prise par le shield
 const bool BARRIERE_ACTIVE_A_ZERO = true;  // faux si la sortie passe à 1 quand coupée
 
 const float VITESSE_LENT_RPM = 15.0;    // changer le signe pour inverser un tapis

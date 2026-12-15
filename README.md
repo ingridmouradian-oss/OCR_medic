@@ -17,12 +17,13 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | `vision_ocr` : OCR avec PaddleOCR (option) | Écrit, **pas encore validé** (modèles non téléchargés) |
 | `ia_integration` : référentiel, identification, vérification, traçabilité | Fait |
 | `ia_integration` : interface Streamlit | Fait |
-| `ia_integration` : IA de secours (API Anthropic) | Écrit et testé avec un faux client, **jamais appelé pour de vrai** |
+| `ia_integration` : IA de secours (API Anthropic) | **Non retenue pour le projet** ; code présent, désactivé par défaut |
 | Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
 | Suivi des quantités (nombre d'unités déjà préparées par ligne) | À faire |
 | Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
-| Programme d'exemple OpenRB-150 (`optique/poste_openrb`) | Écrit, **ni compilé ni essayé sur la carte** |
+| Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit, **ni compilé ni essayé sur la carte** |
+| Réglage de la webcam (résolution, mise au point, exposition) | En cours : exposition trouvée, **netteté insuffisante pour lire** |
 | Pôles `optique`, `mecanique` (montage) | À faire |
 
 ## Installation
@@ -133,7 +134,7 @@ identifiants de patients : il n'est pas versionné et ne doit pas être partagé
 ### Poste de contrôle (carte, caméras, tri)
 
 Le poste tourne en boucle :
-1. il attend `OBJET` de la carte OpenRB-150 ;
+1. il attend `OBJET` de la carte Arduino ;
 2. il prend une image par caméra, rangée dans `data/captures/<horodatage>/` ;
 3. il lit les images, vérifie le médicament contre la liste du patient et écrit la
    traçabilité ;
@@ -155,6 +156,8 @@ python -m poste --patient ia_integration/donnees/patients/P003.json --simulation
 | `--port`, `--vitesse` | Port série de la carte (`COM5`, `/dev/ttyACM0`), débit (115200) |
 | `--cameras 0 1` | Indices OpenCV des caméras, une image par caméra |
 | `--largeur`, `--hauteur` | Résolution demandée (1920 × 1080) |
+| `--mise-au-point` | 0 (loin) à 255 (près) ; automatique par défaut |
+| `--exposition` | Sous Windows : `-6` = 1/64 s, plus petit = plus sombre ; automatique par défaut |
 | `--stabilisation` | Attente avant la prise de vue (0,5 s) |
 | `--simulation-carte` | Sans carte : la touche Entrée remplace `OBJET` |
 | `--images dossier/` | Sans caméra : un sous-dossier par objet (ou une image par objet) |
@@ -169,10 +172,46 @@ python -m poste --patient ia_integration/donnees/patients/P003.json --simulation
   est `V`.
 - EasyOCR est chargé une seule fois, au démarrage.
 
-Un exemple de programme pour la carte (tapis, barrière infrarouge, bascule avec rampe
-douce) est dans [optique/poste_openrb/poste_openrb.ino](optique/poste_openrb/poste_openrb.ino).
-Il suppose les Dynamixel 1 (tapis lent), 2 (tapis rapide) et 3 (bascule), ainsi que
-la barrière sur la broche 2. Ces réglages sont à adapter en tête du fichier.
+#### Régler la webcam
+
+À faire sous Windows, avec un médicament posé au centre du champ :
+
+```powershell
+python -m poste.tester_camera --lister                                  # caméras et résolution
+python -m poste.tester_camera --camera 1                                # capture de test
+python -m poste.tester_camera --camera 1 --balayer mise-au-point        # cherche la plus nette
+python -m poste.tester_camera --camera 1 --mise-au-point 45 --balayer exposition
+```
+
+Les images vont dans `data/captures/test_camera/`. L'outil affiche leur netteté, leur
+luminosité et la part de pixels brûlés (reflets). Donner ensuite les valeurs retenues
+au poste avec `--mise-au-point` et `--exposition`.
+
+**Réglages de la webcam du projet (provisoires, 15/12/2026).** « USB Camera »
+(VID 32E6, PID 9221), indice 1 sur le PC de test, éclairage de la pièce :
+
+| Réglage | Constat | Valeur |
+|---|---|---|
+| Résolution | 1920 × 1080 obtenu ; pas nettement plus de détails qu'en 1280 × 720 | 1920 × 1080 |
+| Mise au point | **Non réglable par logiciel** | À faire à la main : distance, ou bague de l'objectif s'il y en a une |
+| Exposition | -3 : étiquette brûlée ; -4 et -5 : claires ; -7 et -8 : trop sombres | Automatique, ou `--exposition -5` |
+
+Premier essai de lecture : une seringue de Lovenox 40 mg dans son emballage, à -5. Ni le
+dosage, ni le lot, ni la péremption ne sont lus, et le nom est lu « LOVENG ». La
+seringue était trop petite et floue dans l'image. Pour le pôle optique, les points à
+régler sont donc la distance et la netteté, puis les reflets du plastique.
+
+#### Carte Arduino
+
+Le programme d'exemple [optique/poste_mega/poste_mega.ino](optique/poste_mega/poste_mega.ino)
+(tapis, barrière infrarouge, bascule avec rampe douce) vise une Arduino Mega 2560 avec
+le DYNAMIXEL Shield :
+- **Liaison avec le PC :** le shield occupe le port série de l'USB. Il faut un
+  adaptateur USB-série (compatible 5 V) sur les broches 18 et 19.
+- **Alimentation :** 5 V sur le bornier du shield, **cavalier VIN retiré**. Les XL330
+  ne supportent pas plus de 6 V.
+- **À adapter en tête du fichier :** Dynamixel 1 (tapis lent), 2 (tapis rapide) et 3
+  (bascule), barrière sur la broche 3 (la 2 est prise par le shield), angles.
 
 ### Lire seulement le texte (`vision_ocr`)
 
@@ -223,7 +262,7 @@ en priorité.
 pytest
 ```
 
-239 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+240 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -464,8 +503,9 @@ poste/                      Poste de contrôle : boucle carte -> caméras -> dé
   protocole.py              Dialogue série avec la carte (et simulation clavier)
   cameras.py                Webcams OpenCV (et simulation par dossier d'images)
   poste.py                  Boucle de tri et commande python -m poste
+  tester_camera.py          Liste les webcams, capture de test, réglages
 optique/                    Pôle optique
-  poste_openrb/             Programme d'exemple pour l'OpenRB-150 (Arduino)
+  poste_mega/               Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield
 mecanique/                  Pôle mécanique (à venir)
 data/                       Photos, journal, lectures : ignorés par git sauf data/exemples/
   ouvert/                   Données ouvertes téléchargées (Italian OTC medicines)

@@ -1,4 +1,4 @@
-"""Dialogue avec la carte OpenRB-150 sur le port série (voir docs/protocole_serie.md).
+"""Dialogue avec la carte Arduino sur le port série (voir docs/protocole_serie.md).
 
 Messages : une ligne de texte ASCII terminée par « \\n » (« \\r\\n » accepté).
   carte -> PC : OBJET (objet arrêté sur la plaque), PRET (plaque revenue à plat),

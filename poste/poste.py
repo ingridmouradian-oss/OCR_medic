@@ -166,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cameras", type=int, nargs="+", default=[0], help="indices OpenCV")
     p.add_argument("--largeur", type=int, default=1920)
     p.add_argument("--hauteur", type=int, default=1080)
+    p.add_argument("--mise-au-point", type=float, help="0 à 255 (défaut : automatique)")
+    p.add_argument("--exposition", type=float, help="ex. -6 (défaut : automatique)")
     p.add_argument("--stabilisation", type=float, default=0.5,
                    help="attente avant la prise de vue, en secondes")  # fmt: skip
     p.add_argument("--simulation-carte", action="store_true",
@@ -195,7 +197,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Chargement du moteur OCR ({a.moteur})...")
         moteur = creer_moteur(a.moteur)  # une seule fois, avant le premier objet
         cameras = (DossierImages(a.images) if a.images
-                   else Cameras(a.cameras, a.largeur, a.hauteur, a.stabilisation))  # fmt: skip
+                   else Cameras(a.cameras, a.largeur, a.hauteur, a.stabilisation,
+                                a.mise_au_point, a.exposition))  # fmt: skip
         carte = CarteClavier() if a.simulation_carte else CarteSerie.ouvrir(a.port, a.vitesse)
     except (OSError, ValueError, MoteurIndisponible, ErreurCamera) as e:
         print(f"Erreur : {e}", file=sys.stderr)
