@@ -64,3 +64,22 @@ def test_trois_meilleurs_au_plus():
 def test_vide():
     assert not identifier(lecture(""), REFERENTIEL)["identifie"]
     assert not identifier(lecture("VALIUM"), [])["identifie"]
+
+
+GENERIQUES = [
+    Medicament("10", "ROSUVASTATINE SANDOZ", "5 mg", "comprimé pelliculé"),
+    Medicament("11", "ROSUVASTATINE SANDOZ", "10 mg", "comprimé pelliculé"),
+    Medicament("12", "ROSUVASTATINE EG", "5 mg", "comprimé pelliculé"),
+    Medicament("13", "ROSUVASTATINE BGR", "5 mg", "comprimé pelliculé"),
+]
+
+
+def test_nom_coupe_sur_deux_lignes_et_laboratoire_bruite():
+    # Lecture réelle d'une plaquette : le laboratoire est sur la 2e ligne.
+    r = identifier(lecture("Rosuvastatine\nSandoreS 5 mg", "5 mg"), GENERIQUES)
+    assert r["identifie"] and r["candidat"]["cis"] == "10"
+
+
+def test_laboratoire_illisible_reste_une_hesitation():
+    r = identifier(lecture("Rosuvastatine\nxx 5 mg", "5 mg"), GENERIQUES)
+    assert not r["identifie"] and "hésitation" in r["raison"]

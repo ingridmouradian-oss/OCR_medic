@@ -1,0 +1,7 @@
+{
+  "patient_id": "P003",
+  "medicaments": [
+    {"nom": "Clarithromycine Arrow LM", "dosage": "500 mg", "quantite": 2},
+    {"nom": "Rosuvastatine Sandoz", "dosage": "5 mg", "quantite": 1}
+  ]
+}

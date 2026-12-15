@@ -12,7 +12,9 @@ Score d'un médicament du référentiel =
   petit poids sert surtout à départager les présentations d'un même nom.
 
 Quand le nom n'est pas assez ressemblant, ou que deux noms différents sont trop
-proches, la réponse est « non identifié » : on ne devine pas.
+proches, la réponse est « non identifié » : on ne devine pas. Exception : deux
+noms qui partagent des mots (« ROSUVASTATINE SANDOZ » et « ROSUVASTATINE EG »)
+sont départagés sur leurs mots propres, si ceux du premier sont nettement lus.
 """
 
 import re
@@ -32,6 +34,8 @@ SEUIL_DOSE_CLAIRE = 0.5  # confiance OCR au-dessus de laquelle une dose compte
 POIDS_NOM, POIDS_DOSAGE, POIDS_FORME = 0.75, 0.2, 0.05
 SEUIL_FORME = 90  # ressemblance minimale (sur 100) de la forme lue
 NOMBRE_CANDIDATS = 3
+SEUIL_MOTS_PROPRES = 0.65  # ressemblance minimale des mots qui distinguent le nom
+ECART_MOTS_PROPRES = 0.25  # avance minimale sur les mots propres de l'autre nom
 
 
 def normaliser_nom(texte: str) -> str:
@@ -40,9 +44,14 @@ def normaliser_nom(texte: str) -> str:
 
 
 def groupes_de_mots(lecture: dict, taille_max: int = 4) -> list[str]:
-    """Suites de 1 à taille_max mots consécutifs de chaque ligne OCR."""
+    """Suites de 1 à taille_max mots consécutifs de chaque ligne OCR.
+
+    Deux lignes qui se suivent sont aussi lues comme une seule : sur une
+    plaquette, le nom est souvent coupé (« Rosuvastatine » / « Sandoz 5 mg »).
+    """
     groupes = set()
     lignes = (lecture.get("texte_brut") or "").splitlines()
+    lignes += [a + " " + b for a, b in zip(lignes, lignes[1:])]
     if lecture.get("nom"):
         lignes.append(lecture["nom"])
     for ligne in lignes:
@@ -87,6 +96,26 @@ class Candidat:
     score: float
 
 
+def _score_mots(mots: set[str], mots_lus: set[str]) -> float:
+    """Ressemblance du mot le moins bien lu parmi `mots` (0 à 1)."""
+    if not mots or not mots_lus:
+        return 0.0
+    return min(max(fuzz.ratio(m, l) for l in mots_lus) for m in mots) / 100
+
+
+def departage(nom: str, autre: str, mots_lus: set[str]) -> bool:
+    """Vrai si les mots propres à `nom` sont nettement mieux lus que ceux d'`autre`.
+
+    Ne s'applique qu'à deux noms qui ont des mots en commun et chacun des mots
+    à lui (souvent même molécule, laboratoires différents).
+    """
+    a, b = set(normaliser_nom(nom).split()), set(normaliser_nom(autre).split())
+    if not a & b or not a - b or not b - a:
+        return False
+    score_a, score_b = _score_mots(a - b, mots_lus), _score_mots(b - a, mots_lus)
+    return score_a >= SEUIL_MOTS_PROPRES and score_a - score_b >= ECART_MOTS_PROPRES
+
+
 def identifier(lecture: dict, referentiel: list[Medicament]) -> dict:
     """Renvoie {identifie, candidat, score, meilleurs, raison}."""
     groupes = groupes_de_mots(lecture)
@@ -99,6 +128,7 @@ def identifier(lecture: dict, referentiel: list[Medicament]) -> dict:
     score_par_nom = {n: float(s) / 100 for n, s in zip(noms, np.max(scores, axis=0))}
 
     texte = normaliser_nom(lecture.get("texte_brut") or "")
+    mots_lus = {g for g in groupes if " " not in g}
     meilleurs_noms = sorted(score_par_nom.values(), reverse=True)
     seuil_bas = max(meilleurs_noms[0] - 0.15, 0.5)
     candidats = []
@@ -125,6 +155,7 @@ def identifier(lecture: dict, referentiel: list[Medicament]) -> dict:
         if (
             normaliser_nom(autre.nom) != normaliser_nom(premier.nom)
             and premier.score_nom - autre.score_nom < ECART_NOMS
+            and not departage(premier.nom, autre.nom, mots_lus)
         ):
             return _non_identifie(
                 meilleurs, f"hésitation entre {premier.nom} et {autre.nom}"

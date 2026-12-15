@@ -32,6 +32,16 @@ def test_recadrage_avec_ombre_et_eclairage_inegal():
     assert h == pytest.approx(124, abs=25)
 
 
+def test_recadrage_ignore_un_objet_coupe_par_le_bord():
+    """Plaquette entière au centre, un autre objet coupé par le bord droit."""
+    image = np.full((800, 1000, 3), 200, np.uint8)
+    image[300:500, 350:650] = (60, 60, 160)
+    image[0:800, 880:1000] = (40, 120, 40)
+    h, l = recadrer(image).shape[:2]
+    assert l == pytest.approx(318, abs=25)
+    assert h == pytest.approx(218, abs=25)
+
+
 def test_image_unie_inchangee():
     image = np.full((200, 300, 3), 128, np.uint8)
     assert recadrer(image).shape == image.shape
@@ -59,6 +69,12 @@ def test_pretraiter(binarisation):
     assert resultat.ndim == 3 and resultat.dtype == np.uint8
     if binarisation:
         assert set(np.unique(resultat)) <= {0, 255}
+
+
+def test_contraste_optionnel():
+    image = plaquette("ZENTAROL", "500 mg", "LOT A1", "EXP 05/2027")
+    sans, avec = pretraiter(image), pretraiter(image, contraste=True)
+    assert sans.shape == avec.shape and not np.array_equal(sans, avec)
 
 
 def test_fichiers_invalides(tmp_path):

@@ -67,10 +67,11 @@ def analyser(
     noms_connus: list[str] | None = None,
     binarisation: bool = False,
     dossier_debug: Path | None = None,
+    contraste: bool = False,
 ) -> dict:
     vues, quart = [], 0
     for i, chemin in enumerate(chemins, 1):
-        image = pretraiter(charger(chemin), binarisation)
+        image = pretraiter(charger(chemin), binarisation, contraste)
         # Les vues d'un même objet ont souvent la même orientation.
         lignes, quart = lire_orientee(moteur, image, quart)
         vues.append(lignes)
@@ -114,11 +115,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--moteur", choices=MOTEURS, default="easyocr")
     p.add_argument("--noms", help="fichier texte : un nom de médicament par ligne")
     p.add_argument("--binariser", action="store_true", help="passer en noir et blanc")
+    p.add_argument("--contraste", action="store_true",
+                   help="renforcer le contraste (CLAHE) ; déconseillé sur plaquettes")
     p.add_argument("--debug", type=Path, help="dossier où écrire les images traitées")
     a = p.parse_args(argv)
     try:
         resultat = analyser(
-            a.images, creer_moteur(a.moteur), lire_noms(a.noms), a.binariser, a.debug
+            a.images, creer_moteur(a.moteur), lire_noms(a.noms), a.binariser, a.debug,
+            a.contraste
         )
     except (MoteurIndisponible, OSError, ValueError) as e:
         print(f"Erreur : {e}", file=sys.stderr)

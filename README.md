@@ -18,7 +18,8 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | `ia_integration` : référentiel, identification, vérification, traçabilité | Fait |
 | `ia_integration` : interface Streamlit | Fait |
 | `ia_integration` : IA de secours (API Anthropic) | Écrit et testé avec un faux client, **jamais appelé pour de vrai** |
-| Réglages et mesures sur de vraies photos | En cours (3 médicaments, 6 photos) |
+| Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
+| Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
 | Suivi des quantités (nombre d'unités déjà préparées par ligne) | À faire |
 | Pôles `optique`, `mecanique` | À faire |
 
@@ -116,6 +117,7 @@ dans [docs/format_json.md](docs/format_json.md).
 | `--moteur` | `easyocr` (par défaut), `tesseract` ou `paddleocr` |
 | `--noms noms.txt` | Liste des noms possibles, un par ligne |
 | `--binariser` | Passe l'image en noir et blanc avant l'OCR |
+| `--contraste` | Renforce le contraste (CLAHE). Désactivé par défaut : il brouille le texte des plaquettes |
 | `--debug dossier/` | Enregistre les images prétraitées |
 
 ### Évaluer
@@ -149,7 +151,7 @@ en priorité.
 pytest
 ```
 
-213 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR ni l'API Anthropic.
+217 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR ni l'API Anthropic.
 
 ## Comment la décision est prise
 
@@ -212,6 +214,76 @@ Cela fait 6 lectures, sans IA de secours.
 6 lectures, c'est trop peu pour mesurer une performance : ces chiffres montrent que la
 chaîne fonctionne.
 
+### Plaquettes et réglage du contraste
+
+Le 15/12/2026, trois photos uniques de plaquettes métalliques ont été ajoutées, avec
+la liste fictive `P003` :
+- Clarithromycine Arrow LM 500 mg ;
+- Rosuvastatine Sandoz 5 mg (périmée 09/2025) ;
+- Rosuvastatine Sandoz 10 mg (périmée 10/2023).
+
+Au départ, aucune n'était lue correctement. Les causes trouvées :
+1. **Le CLAHE** (renforcement de contraste) accentue le motif en losanges de
+   l'aluminium et brouille le texte : « Rosucssono » au lieu de « Rosuvastatine ».
+2. **Un second objet** coupé par le bord du cadre agrandissait le recadrage : la
+   plaquette restait petite et n'était pas redressée.
+3. **Le nom est coupé sur deux lignes** (« Rosuvastatine » / « Sandoz 5 mg ») et le
+   rapprochement ne cherchait le nom que dans une ligne.
+
+L'orientation n'était pas en cause : les photos redressées étaient à l'endroit.
+
+Corrections :
+- le CLAHE est désactivé par défaut (option `--contraste` pour le remettre) ;
+- un objet qui touche le bord de la photo est écarté s'il y a un objet entier au
+  milieu ;
+- deux lignes consécutives sont aussi lues comme une seule ;
+- deux génériques qui ne diffèrent que par le laboratoire (« ROSUVASTATINE SANDOZ » /
+  « ROSUVASTATINE EG ») sont départagés sur ce mot, s'il est nettement lu.
+
+**Avec ou sans CLAHE, sur les 6 médicaments** (EasyOCR, base publique complète) :
+
+| Réglage | Nom | Dosage | Lot | Péremption | Statut | Valeurs fausses |
+|---|---|---|---|---|---|---|
+| Avec CLAHE | 3/6 | 2/6 | 4/6 | 4/6 | 4/6 | **0** |
+| Sans CLAHE (par défaut) | 2/6 | 2/6 | 4/6 | 5/6 | **5/6** | **0** |
+
+- **Plaquettes, sans CLAHE :** la péremption de la Rosuvastatine 5 mg est lue
+  (`EXP: 092025`), et le statut devient NON_CONFORME, comme attendu.
+- **Ce que l'on perd :** le nom du Valium sur `ampoule_1` n'est plus trouvé. Le
+  statut reste juste (A_VERIFIER).
+- **Noms des plaquettes toujours non identifiés :** le système hésite entre
+  ROSUVASTATINE SANDOZ et SUN (« Sandoz » lu « SandoreS », et « sur » ressemble à
+  « SUN »). Le mot « Clarithromycine » est illisible. Le système refuse de deviner,
+  ce qui est le comportement voulu.
+
+Il faut de meilleures photos de plaquettes : éclairage rasant (pôle optique) et
+plusieurs vues fusionnées.
+
+### Robustesse aux angles (données ouvertes)
+
+Test du 15/12/2026 sur 3 boîtes du jeu ouvert
+[Italian OTC medicines](https://huggingface.co/datasets/mennox/Italian-OTC-medicines)
+(licence Apache 2.0). Chaque boîte est posée sur un fond gris en dégradé, puis tournée de
+0°, 40° et 200°. Le nom est cherché dans la liste des 725 noms du jeu (EasyOCR).
+
+| Boîte | 0° | 40° | 200° |
+|---|---|---|---|
+| SPIDIDOL | ok | ok | ok |
+| HYALISTIL | ok | ok | ok |
+| ASPIRINA C | lu « ASPIRINA » | lu « ASPIRINA » | lu « ASPIRINA » |
+
+Le résultat ne dépend pas de l'angle : le recadrage et le redressement fonctionnent.
+L'erreur sur ASPIRINA C est la même à tous les angles : c'est un nom plus court de la
+liste qui est choisi. Ces images sont des maquettes nettes, pas des photos : le test
+mesure la robustesse aux angles, pas la qualité de lecture. Durée : environ 1 min 30
+par image sur CPU.
+
+Pour le refaire (une fois les images téléchargées dans `data/ouvert/italian_otc/`) :
+
+```bash
+python -m vision_ocr.tester_angles --boites 3 --angles 0 40 200
+```
+
 ### Lecture seule (`vision_ocr`)
 
 **Images synthétiques** (14/12/2026, 5 médicaments fictifs, avec la liste de noms) :
@@ -245,8 +317,10 @@ synthétiques.
 - **Un nom générique peut couvrir plusieurs médicaments.** La liste du patient est
   rapprochée par nom : « Paracétamol » correspond à « PARACETAMOL AGUETTANT ». La
   vérification de la présentation limite ce risque.
-- **Le recadrage suppose un fond uni**, sans autre objet. Une ampoule incolore sur
-  fond clair sera plus difficile à isoler.
+- **Le recadrage suppose un fond uni.** Un objet coupé par le bord du cadre est
+  ignoré, mais deux objets entiers dans le cadre sont pris ensemble. Une ampoule
+  incolore sur fond clair sera plus difficile à isoler.
+- **Le texte imprimé sur aluminium gaufré est mal lu**, même sans CLAHE.
 - **Le lot n'est reconnu que précédé du mot « LOT ».** Un lot imprimé sans ce mot (par
   exemple juste après la date) est ignoré.
 - **Un texte caché par un reflet est perdu**, sauf si une autre vue le montre.
@@ -267,6 +341,7 @@ vision_ocr/                 Pôle vision : lecture du texte
   pipeline.py               Commande principale
   evaluer.py                Comparaison à la vérité terrain
   generer_exemples.py       Création des images synthétiques
+  tester_angles.py          Test de robustesse aux angles (données ouvertes)
 ia_integration/             Pôle IA et intégration : de la lecture à la décision
   referentiel.py            Base publique (CIS_bdpm.txt) ou CSV d'exemple
   extraction.py             Doses comparables, dates de validité
@@ -281,6 +356,7 @@ ia_integration/             Pôle IA et intégration : de la lecture à la déci
 optique/                    Pôle optique (à venir)
 mecanique/                  Pôle mécanique (à venir)
 data/                       Photos, journal, lectures : ignorés par git sauf data/exemples/
+  ouvert/                   Données ouvertes téléchargées (Italian OTC medicines)
 docs/format_json.md         Format des JSON échangés entre les pôles
 tests/                      Tests automatiques
 ```

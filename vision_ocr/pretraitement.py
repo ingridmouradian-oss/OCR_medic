@@ -1,6 +1,6 @@
 """Prétraitement d'une photo avant l'OCR.
 
-Ordre : recadrage et redressement, agrandissement, reflets, contraste (CLAHE),
+Ordre : recadrage et redressement, agrandissement, reflets, contraste (CLAHE, optionnel),
 puis binarisation si demandée. Les images sont au format BGR d'OpenCV.
 """
 
@@ -74,6 +74,16 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     aire_max = max(cv2.contourArea(c) for c in contours)
     if aire_max < 0.02 * h * l:
         return image
+    # Un morceau qui touche le bord est un autre objet coupé par le cadre :
+    # on l'écarte s'il reste un objet net entièrement visible.
+    def touche_bord(c):
+        x, y, w, hh = cv2.boundingRect(c)
+        return x <= b or y <= b or x + w >= l - b or y + hh >= h - b
+
+    entiers = [c for c in contours if not touche_bord(c)]
+    if entiers and max(cv2.contourArea(c) for c in entiers) >= 0.02 * h * l:
+        contours = entiers
+        aire_max = max(cv2.contourArea(c) for c in contours)
     # Une étiquette de la couleur du fond peut couper l'objet en morceaux :
     # on garde tous ceux de taille notable.
     contour = np.vstack([c for c in contours if cv2.contourArea(c) > 0.05 * aire_max])
@@ -142,7 +152,15 @@ def binariser(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(binaire, cv2.COLOR_GRAY2BGR)
 
 
-def pretraiter(image: np.ndarray, binarisation: bool = False) -> np.ndarray:
-    image = agrandir(recadrer(image))
-    image = ameliorer_contraste(reduire_reflets(image))
+def pretraiter(
+    image: np.ndarray, binarisation: bool = False, contraste: bool = False
+) -> np.ndarray:
+    """Recadre, agrandit, réduit les reflets ; CLAHE seulement si `contraste`.
+
+    Le CLAHE est désactivé par défaut : il accentue aussi les textures, et rend
+    illisible le texte imprimé sur l'aluminium gaufré des plaquettes.
+    """
+    image = reduire_reflets(agrandir(recadrer(image)))
+    if contraste:
+        image = ameliorer_contraste(image)
     return binariser(image) if binarisation else image
