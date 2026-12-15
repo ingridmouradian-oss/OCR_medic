@@ -64,3 +64,8 @@ def test_caractere_manquant():
 
 def test_vues_vides():
     assert fusion([], []) == []
+
+
+def test_mot_de_confiance_nulle():
+    lignes = fusionner([[Ligne.uniforme("LOT A1234", 0.0)]])
+    assert extraire(lignes).lot is None

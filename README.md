@@ -19,7 +19,7 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Fusion de plusieurs vues | Fait, testé sur images synthétiques |
 | Extraction des champs | Fait |
 | Pipeline et évaluation | Fait |
-| Réglages et mesures sur de vraies photos | À faire |
+| Réglages et mesures sur de vraies photos | En cours (2 photos d'une même ampoule) |
 | Comparaison avec la liste du patient | À faire |
 | Pôles `ia_integration`, `optique`, `mecanique` | À faire |
 
@@ -123,6 +123,21 @@ performances réelles** et ne suffisent pas pour choisir un moteur.
 Le champ faux est un lot : EasyOCR a lu `238456` au lieu de `23B456`, avec une
 confiance de 0,99.
 
+### Premiers essais sur de vraies photos
+
+Deux photos d'une même ampoule de Valium, lues séparément et sans liste de noms. C'est
+trop peu pour calculer un taux de réussite.
+
+| Champ (valeur réelle) | EasyOCR, photo 1 | EasyOCR, photo 2 | Tesseract, photos 1 et 2 |
+|---|---|---|---|
+| Nom (Valium, diazépam) | `VALIUMS` | `DIAZÉPAM` | faux (`SION`, `MLEN`) |
+| Dosage (5 mg/ml) | `2 ml` (faux : c'est le volume) | `5 mg/ml` | `null` |
+| Péremption (02/2027) | `02/2027` | `02/2027` | `02/2027` |
+| Lot (coupé sur les photos) | `null` | `null` | `null` |
+
+Sur ces photos, EasyOCR lit nettement mieux que Tesseract, à l'inverse des images
+synthétiques.
+
 ## Fonctionnement
 
 1. **`pretraitement.py`** : recadre l'objet, le redresse, l'agrandit, atténue les reflets
@@ -134,8 +149,9 @@ confiance de 0,99.
 
 ## Limites connues
 
-- Le recadrage suppose un fond uni qui contraste avec l'objet. Une ampoule transparente
+- Le recadrage suppose un fond uni, sans autre objet. Une ampoule incolore sur fond clair
   sera plus difficile à isoler.
+- Un lot imprimé sans le mot « LOT » (par exemple juste après la date) n'est pas reconnu.
 - Un texte caché par un reflet est perdu, sauf si une autre vue le montre.
 - Les textes gravés ou en relief, fréquents pour le lot et la péremption, n'ont pas été testés.
 - Si le début ou la fin d'un texte n'apparaît sur aucune vue, la valeur peut être

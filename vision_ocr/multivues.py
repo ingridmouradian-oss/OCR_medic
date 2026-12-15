@@ -42,7 +42,10 @@ class _Consensus:
             cle = v.caractere.upper()
             poids[cle] = poids.get(cle, 0) + v.poids
         cle = max(poids, key=poids.get)
-        part = poids[cle] / sum(poids.values())
+        total = sum(poids.values())
+        if total == 0:  # Tesseract renvoie parfois des mots de confiance nulle
+            return "?", 0.0
+        part = poids[cle] / total
         if part < MAJORITE:
             # Espace ou rien : sans conséquence, on garde l'espace.
             return (" ", 1.0) if set(poids) <= {"", " "} else ("?", 0.0)

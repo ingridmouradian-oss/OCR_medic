@@ -21,6 +21,17 @@ def test_recadrage_et_redressement(angle):
     assert h == pytest.approx(376, abs=25)
 
 
+def test_recadrage_avec_ombre_et_eclairage_inegal():
+    """Objet jaune sur fond clair en dégradé, avec une ombre portée à côté."""
+    image = np.full((800, 600, 3), 200, np.float32)
+    image -= np.linspace(0, 60, 800)[:, None, None]
+    image[200:600, 180:250] -= 50  # ombre
+    image[200:600, 250:350] = (90, 190, 200)
+    h, l = recadrer(image.astype(np.uint8)).shape[:2]
+    assert l == pytest.approx(424, abs=25)
+    assert h == pytest.approx(124, abs=25)
+
+
 def test_image_unie_inchangee():
     image = np.full((200, 300, 3), 128, np.uint8)
     assert recadrer(image).shape == image.shape

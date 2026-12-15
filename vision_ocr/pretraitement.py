@@ -21,6 +21,36 @@ def charger(chemin: str | Path) -> np.ndarray:
     return image
 
 
+# Une ombre assombrit le fond sans trop changer sa teinte : la luminosité compte
+# donc moins que la couleur pour distinguer l'objet.
+POIDS_LUMINOSITE = 0.35
+
+
+def _ecart_au_fond(lab: np.ndarray, b: int) -> np.ndarray:
+    """Distance de chaque pixel au fond, estimé d'après le bord de l'image.
+
+    Le fond est un dégradé (surface du 2e degré) et non une couleur unique, car
+    l'éclairage est rarement uniforme.
+    """
+    h, l = lab.shape[:2]
+    y, x = np.mgrid[0:h, 0:l].astype(np.float32)
+    x, y = x / l - 0.5, y / h - 0.5
+    base = np.stack([np.ones_like(x), x, y, x * y, x * x, y * y], axis=-1)
+    bord = np.zeros((h, l), bool)
+    bord[:b] = bord[-b:] = bord[:, :b] = bord[:, -b:] = True
+    b_base, b_lab = base[bord], lab[bord]
+    # L'objet peut toucher le bord : on part des pixels proches de la couleur
+    # médiane, puis on réajuste en écartant ceux qui ne suivent pas le dégradé.
+    residu = np.linalg.norm(b_lab - np.median(b_lab, axis=0), axis=1)
+    for _ in range(3):
+        garde = residu <= max(4.0, 3 * np.median(residu))
+        coefficients, *_ = np.linalg.lstsq(b_base[garde], b_lab[garde], rcond=None)
+        residu = np.linalg.norm(b_lab - b_base @ coefficients, axis=1)
+    ecart = lab - base @ coefficients
+    ecart[..., 0] *= POIDS_LUMINOSITE
+    return np.linalg.norm(ecart, axis=2)
+
+
 def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     """Isole l'objet posé sur un fond uni et le redresse (grand côté horizontal).
 
@@ -29,15 +59,7 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     h, l = image.shape[:2]
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     b = max(2, min(h, l) // 50)
-    bord = np.concatenate(
-        [
-            lab[:b].reshape(-1, 3),
-            lab[-b:].reshape(-1, 3),
-            lab[:, :b].reshape(-1, 3),
-            lab[:, -b:].reshape(-1, 3),
-        ]
-    )
-    distance = np.linalg.norm(lab - np.median(bord, axis=0), axis=2)
+    distance = _ecart_au_fond(lab, b)
     distance = cv2.GaussianBlur(np.clip(distance, 0, 255).astype(np.uint8), (5, 5), 0)
     seuil, masque = cv2.threshold(distance, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
     if seuil < 4:  # pas de contraste entre l'objet et le fond
@@ -49,9 +71,12 @@ def recadrer(image: np.ndarray, marge: float = 0.03) -> np.ndarray:
     contours, _ = cv2.findContours(masque, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return image
-    contour = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(contour) < 0.02 * h * l:
+    aire_max = max(cv2.contourArea(c) for c in contours)
+    if aire_max < 0.02 * h * l:
         return image
+    # Une étiquette de la couleur du fond peut couper l'objet en morceaux :
+    # on garde tous ceux de taille notable.
+    contour = np.vstack([c for c in contours if cv2.contourArea(c) > 0.05 * aire_max])
 
     (cx, cy), (lo, ha), angle = cv2.minAreaRect(contour)
     if lo < ha:
