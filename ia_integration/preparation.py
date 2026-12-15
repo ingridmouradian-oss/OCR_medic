@@ -1,7 +1,11 @@
 """Suivi d'une préparation : un compteur par ligne de la liste du patient.
 
 Chaque unité CONFORME ajoute 1 à sa ligne. Si la ligne est déjà complète, la
-décision devient A_VERIFIER (« unité en trop »). L'état est écrit en JSON après
+décision devient A_VERIFIER (« unité en trop »).
+
+Les unités A_VERIFIER et NON_CONFORME vont dans une file d'attente, sans bloquer
+la suite : une personne les accepte (A_VERIFIER seulement) ou les écarte plus
+tard, avec son nom et un motif. L'état est écrit en JSON après
 chaque unité, ce qui permet de reprendre après un redémarrage.
 
 Au moindre doute sur le compteur (état illisible, écriture impossible, quantité
@@ -12,13 +16,19 @@ import copy
 import json
 import os
 import re
-from datetime import datetime
+import uuid
+from datetime import date, datetime
 from pathlib import Path
 
-from .verification import A_VERIFIER, CONFORME
+from vision_ocr.extraction import normaliser_date
+
+from .extraction import fin_de_validite
+from .verification import A_VERIFIER, CONFORME, NON_CONFORME
 
 DOSSIER = Path(__file__).resolve().parent.parent / "data" / "preparations"
 VERSION = "1.0"
+# Statuts écrits dans la traçabilité après une décision humaine.
+ACCEPTE_MAIN, ECARTE_MAIN = "ACCEPTE_A_LA_MAIN", "ECARTE_A_LA_MAIN"
 
 
 class ErreurPreparation(ValueError):
@@ -59,10 +69,11 @@ class Preparation:
             "maj": None,
             "lignes": [
                 {"nom": l["nom"], "dosage": l.get("dosage"), "attendu": _quantite(l),
-                 "valide": 0, "en_trop": 0}
+                 "valide": 0, "a_la_main": 0, "en_trop": 0}
                 for l in prescription["medicaments"]
             ],
             "empreintes": [],
+            "en_attente": [],  # {"id", "ligne" (indice ou None), "decision"}
         }  # fmt: skip
         self._enregistree = self.chemin.exists()
         self.reprise = self._enregistree
@@ -75,9 +86,13 @@ class Preparation:
         try:
             etat = json.loads(self.chemin.read_text(encoding="utf-8"))
             lignes = etat["lignes"]
+            etat.setdefault("en_attente", [])  # états d'avant la file d'attente
+            for l in lignes:
+                l.setdefault("a_la_main", 0)
             valide = (
                 etat["version"] == VERSION
                 and isinstance(etat["empreintes"], list)
+                and all(a["id"] and a["decision"]["statut"] for a in etat["en_attente"])
                 and all(_entier_positif(l["valide"]) and _entier_positif(l["en_trop"])
                         and l["valide"] <= (l["attendu"] or 0) for l in lignes)
             )  # fmt: skip
@@ -102,7 +117,7 @@ class Preparation:
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
         provisoire = self.chemin.with_suffix(".tmp")
         with open(provisoire, "w", encoding="utf-8") as f:
-            json.dump(etat, f, ensure_ascii=False, indent=2)
+            json.dump(etat, f, ensure_ascii=False, indent=2, default=str)
             f.flush()
             os.fsync(f.fileno())
         os.replace(provisoire, self.chemin)
@@ -110,35 +125,48 @@ class Preparation:
 
     # --- Compteur -----------------------------------------------------------
 
-    def compter(self, decision: dict, empreinte: str | None = None) -> dict:
-        """Compte l'unité si elle est CONFORME. Renvoie la décision finale.
-
-        À appeler AVANT d'écrire la trace, pour qu'elle porte le statut final.
-        `empreinte` identifie les photos : les mêmes ne comptent qu'une fois.
-        """
-        self._avant = None
-        if decision.get("statut") != CONFORME:
-            return decision
-        try:
-            return self._compter(decision, empreinte)
-        except (OSError, ErreurPreparation) as e:
-            return _a_verifier(decision, "PREPARATION_INDISPONIBLE",
-                               f"Compteur de la préparation inutilisable : {e}")  # fmt: skip
-
-    def _compter(self, decision: dict, empreinte: str | None) -> dict:
-        if decision.get("patient_id") != self.patient_id:
-            raise ErreurPreparation("la décision concerne un autre patient")
+    def _relire(self) -> dict:
         # Relu à chaque fois : l'interface et le poste partagent ce fichier.
         # Un fichier disparu en cours de route est une erreur, pas un retour à zéro.
         if self._enregistree or self.chemin.exists():
-            etat = self._lire()
-        else:
-            etat = copy.deepcopy(self.etat)
-        avant = copy.deepcopy(etat)
+            return self._lire()
+        return copy.deepcopy(self.etat)
 
-        if empreinte and empreinte in etat["empreintes"]:
-            return _a_verifier(decision, "DEJA_COMPTE",
-                               "Ces photos ont déjà servi dans cette préparation")  # fmt: skip
+    def compter(self, decision: dict, empreinte: str | None = None) -> dict:
+        """Compte l'unité si elle est CONFORME, sinon la met en attente.
+        Renvoie la décision finale.
+
+        À appeler AVANT d'écrire la trace, pour qu'elle porte le statut final.
+        `empreinte` identifie les photos : les mêmes ne servent qu'une fois.
+        """
+        self._avant = None
+        try:
+            if decision.get("patient_id") != self.patient_id:
+                raise ErreurPreparation("la décision concerne un autre patient")
+            etat = self._relire()
+            avant = copy.deepcopy(etat)
+            if empreinte:
+                if empreinte in etat["empreintes"]:
+                    return _a_verifier(decision, "DEJA_COMPTE",
+                                       "Ces photos ont déjà servi dans cette préparation")  # fmt: skip
+                etat["empreintes"].append(empreinte)
+            if decision.get("statut") == CONFORME:
+                decision = self._compter_unite(etat, decision)
+            if decision.get("statut") != CONFORME:
+                cible = _identite(decision.get("ligne_prescription") or {})
+                ligne = next((i for i, l in enumerate(etat["lignes"]) if _identite(l) == cible), None)
+                etat["en_attente"].append(
+                    {"id": uuid.uuid4().hex, "ligne": ligne, "decision": decision}
+                )
+            self._ecrire(etat)
+        except Exception as e:  # tout imprévu : ne pas compter, faire vérifier
+            return _a_verifier(decision, "PREPARATION_INDISPONIBLE",
+                               f"Compteur de la préparation inutilisable : {e}")  # fmt: skip
+        self._avant = avant
+        return decision
+
+    @staticmethod
+    def _compter_unite(etat: dict, decision: dict) -> dict:
         cible = _identite(decision.get("ligne_prescription") or {})
         lignes = [l for l in etat["lignes"] if _identite(l) == cible]
         if not lignes:
@@ -146,7 +174,6 @@ class Preparation:
         if any(l["attendu"] is None for l in lignes):
             return _a_verifier(decision, "QUANTITE_INCONNUE",
                                f"Quantité absente ou invalide dans la liste pour {cible[0]}")  # fmt: skip
-
         # Un même médicament peut occuper deux lignes : on remplit la première
         # qui n'est pas complète.
         ligne = next((l for l in lignes if l["valide"] < l["attendu"]), None)
@@ -160,14 +187,79 @@ class Preparation:
             )  # fmt: skip
         else:
             ligne["valide"] += 1
-        if empreinte:
-            etat["empreintes"].append(empreinte)
-        self._ecrire(etat)
-        self._avant = avant
         return decision | {"compteur": {k: ligne[k] for k in ("nom", "valide", "attendu")}}
 
+    # --- Décision humaine ---------------------------------------------------
+
+    def accepter(self, id_: str, ligne: int, operateur: str, motif: str,
+                 lot: str | None = None, peremption: str | None = None,
+                 aujourdhui: date | None = None) -> dict:  # fmt: skip
+        """Compte une unité A_VERIFIER examinée par une personne.
+
+        Renvoie la décision à écrire dans la traçabilité (appeler `annuler` si
+        c'est impossible). Lève ErreurPreparation si l'unité ne peut pas être
+        acceptée. `lot` et `peremption` : ce que la personne lit sur l'emballage ;
+        None garde la valeur de l'OCR, une chaîne vide l'efface.
+        """
+        etat, attente = self._sortir(id_, operateur, motif)
+        decision = attente["decision"]
+        if decision["statut"] == NON_CONFORME:
+            raise ErreurPreparation("Une unité NON CONFORME ne peut pas être acceptée")
+        cible = etat["lignes"][ligne]
+        if cible["attendu"] is None:
+            raise ErreurPreparation(f"Quantité inconnue dans la liste pour {cible['nom']}")
+        if cible["valide"] >= cible["attendu"]:
+            raise ErreurPreparation(f"{cible['nom']} est déjà complet : unité en trop")
+
+        lecture = dict(decision.get("lecture") or {})
+        saisie = []
+        if lot is not None and lot.strip() != (lecture.get("lot") or ""):
+            lecture["lot"] = lot.strip().upper() or None
+            saisie.append(f"lot saisi : {lecture['lot'] or 'aucun'}")
+        if peremption is not None and peremption.strip() != (lecture.get("peremption") or ""):
+            lue = normaliser_date(peremption)
+            if peremption.strip() and fin_de_validite(lue) is None:
+                raise ErreurPreparation(f"Date de péremption non comprise : {peremption!r}")
+            lecture["peremption"] = lue
+            saisie.append(f"péremption saisie : {lue or 'aucune'}")
+        fin = fin_de_validite(lecture.get("peremption"))
+        if fin and fin < (aujourdhui or date.today()):
+            raise ErreurPreparation(f"Périmé depuis le {fin:%d/%m/%Y} : unité à écarter")
+
+        cible["valide"] += 1
+        cible["a_la_main"] += 1
+        self._ecrire_decision(etat)
+        return _decision_humaine(
+            decision, ACCEPTE_MAIN, operateur, motif, saisie,
+            lecture=lecture,
+            ligne_prescription={"nom": cible["nom"], "dosage": cible["dosage"],
+                                "quantite": cible["attendu"]},
+        )  # fmt: skip
+
+    def ecarter(self, id_: str, operateur: str, motif: str) -> dict:
+        """Retire une unité de la file sans la compter."""
+        etat, attente = self._sortir(id_, operateur, motif)
+        self._ecrire_decision(etat)
+        return _decision_humaine(attente["decision"], ECARTE_MAIN, operateur, motif, [])
+
+    def _sortir(self, id_: str, operateur: str, motif: str) -> tuple[dict, dict]:
+        self._avant = None
+        if not operateur.strip() or not motif.strip():
+            raise ErreurPreparation("Le nom de la personne et le motif sont obligatoires")
+        etat = self._relire()
+        attente = next((a for a in etat["en_attente"] if a["id"] == id_), None)
+        if attente is None:
+            raise ErreurPreparation("Cette unité a déjà été traitée")
+        etat["en_attente"].remove(attente)
+        return etat, attente
+
+    def _ecrire_decision(self, etat: dict) -> None:
+        avant = self._relire()
+        self._ecrire(etat)
+        self._avant = avant
+
     def annuler(self) -> None:
-        """Retire la dernière unité comptée (trace ou réponse impossible)."""
+        """Revient à l'état d'avant la dernière unité (trace ou réponse impossible)."""
         if self._avant is not None:
             avant, self._avant = self._avant, None
             self._ecrire(avant)
@@ -178,7 +270,7 @@ class Preparation:
         """Lignes complètes, incomplètes (avec ce qui manque) et unités en trop."""
         completes, incompletes, en_trop = [], [], []
         for l in self.etat["lignes"]:
-            resume = {k: l[k] for k in ("nom", "dosage", "attendu", "valide")}
+            resume = {k: l[k] for k in ("nom", "dosage", "attendu", "valide", "a_la_main")}
             if l["attendu"] is not None and l["valide"] == l["attendu"]:
                 completes.append(resume)
             else:
@@ -188,7 +280,9 @@ class Preparation:
                 en_trop.append(resume | {"en_trop": l["en_trop"]})
         return {
             "patient_id": self.patient_id,
-            "terminee": not incompletes,
+            # Une unité encore à examiner empêche de clore la préparation.
+            "terminee": not incompletes and not self.etat["en_attente"],
+            "en_attente": len(self.etat["en_attente"]),
             "completes": completes,
             "incompletes": incompletes,
             "en_trop": en_trop,
@@ -207,8 +301,22 @@ def nouvelle_preparation(prescription: dict, dossier: str | Path | None = None) 
 
 
 def _a_verifier(decision: dict, code: str, message: str) -> dict:
+    """Ajoute un doute. Une unité déjà NON_CONFORME le reste."""
     raison = {"code": code, "gravite": A_VERIFIER, "message": message}
-    return decision | {"statut": A_VERIFIER, "raisons": [*decision.get("raisons", []), raison]}
+    statut = NON_CONFORME if decision.get("statut") == NON_CONFORME else A_VERIFIER
+    return decision | {"statut": statut, "raisons": [*decision.get("raisons", []), raison]}
+
+
+def _decision_humaine(decision, statut, operateur, motif, saisie, **champs) -> dict:
+    message = f"par {operateur.strip()}, motif : {motif.strip()}"
+    message += "".join(f", {s}" for s in saisie)
+    message += f" (contrôle du {decision.get('horodatage')} : {decision['statut']})"
+    raison = {"code": "DECISION_HUMAINE", "gravite": A_VERIFIER, "message": message}
+    return decision | champs | {
+        "statut": statut,
+        "raisons": [raison, *decision.get("raisons", [])],
+        "horodatage": _maintenant(),
+    }
 
 
 def texte_bilan(bilan: dict) -> str:
@@ -223,4 +331,6 @@ def texte_bilan(bilan: dict) -> str:
     textes += [f"  incomplet  {ligne(l)}" for l in bilan["incompletes"]]
     textes += [f"  en trop    {l['nom']} {l['dosage'] or ''} : {l['en_trop']}"
                for l in bilan["en_trop"]]  # fmt: skip
+    if bilan["en_attente"]:
+        textes.append(f"  à vérifier {bilan['en_attente']} unité(s) en attente d'une décision")
     return "\n".join(textes)

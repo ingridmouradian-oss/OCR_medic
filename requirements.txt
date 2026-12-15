@@ -10,7 +10,7 @@ pytesseract>=0.3.10
 pytest>=7.0
 
 # Pôle ia_integration
-streamlit>=1.40
+streamlit>=1.65
 anthropic>=2.21  # IA de secours, optionnelle (version testée)
 pyserial>=3.5  # poste de contrôle : liaison série avec la carte Arduino
 

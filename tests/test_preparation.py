@@ -1,6 +1,7 @@
 """Suivi d'une préparation : compteurs, unité en trop, bilan, reprise."""
 
 import json
+from datetime import date
 
 import pytest
 
@@ -73,6 +74,8 @@ def test_bilan(tmp_path):
     assert [(l["nom"], l["en_trop"]) for l in b["en_trop"]] == [("Valium", 1)]
     assert "INCOMPLÈTE" in texte_bilan(b) and "1/2" in texte_bilan(b)
     p.compter(unite(1))
+    assert not p.bilan()["terminee"]  # l'unité en trop attend encore une décision
+    p.ecarter(p.etat["en_attente"][0]["id"], "Ingrid", "en trop")
     assert p.bilan()["terminee"]
 
 
@@ -155,6 +158,99 @@ def test_memes_photos_comptees_une_seule_fois(tmp_path):
     assert compteurs(p) == [(0, 0), (1, 0)]
 
 
+# --- File d'attente et décision humaine --------------------------------------
+
+
+def douteuse(ligne=0, **champs):
+    raison = {"code": "LOT_ILLISIBLE", "gravite": "A_VERIFIER", "message": "Lot non lu"}
+    return unite(ligne, "A_VERIFIER") | {"raisons": [raison]} | champs
+
+
+def test_une_unite_a_verifier_ne_bloque_pas_la_suite(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(douteuse(0))
+    assert p.compter(unite(1))["statut"] == "CONFORME"
+    p = Preparation(LISTE, tmp_path)  # la file survit à un redémarrage
+    assert [a["ligne"] for a in p.etat["en_attente"]] == [0]
+    assert p.bilan()["en_attente"] == 1 and "1 unité(s) en attente" in texte_bilan(p.bilan())
+
+
+def test_accepter_a_la_main(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(douteuse())
+    id_ = p.etat["en_attente"][0]["id"]
+    d = p.accepter(id_, 0, "Ingrid", "lu à l'œil", "a1234", "05/2027", date(2026, 12, 15))
+    assert d["statut"] == "ACCEPTE_A_LA_MAIN"
+    assert (d["lecture"]["lot"], d["lecture"]["peremption"]) == ("A1234", "2027-05")
+    assert codes(d) == ["DECISION_HUMAINE", "LOT_ILLISIBLE"]
+    for texte in ("Ingrid", "lu à l'œil", "A1234", "A_VERIFIER"):
+        assert texte in d["raisons"][0]["message"]
+    assert compteurs(p) == [(1, 0), (0, 0)] and p.bilan()["completes"][0]["a_la_main"] == 1
+    with pytest.raises(ErreurPreparation, match="déjà été traitée"):
+        p.accepter(id_, 0, "Ingrid", "encore")
+
+
+@pytest.mark.parametrize(
+    "decision, options, message",
+    [
+        (unite(0, "NON_CONFORME"), {}, "NON CONFORME"),
+        (douteuse(), {"operateur": " "}, "obligatoires"),
+        (douteuse(), {"motif": ""}, "obligatoires"),
+        (douteuse(), {"peremption": "bientôt"}, "non comprise"),
+        (douteuse(), {"peremption": "11/2026"}, "Périmé"),
+        (douteuse(lecture={"peremption": "2026-11"}), {}, "Périmé"),
+        (douteuse(), {"ligne": 1}, "déjà complet"),
+    ],
+)
+def test_acceptation_refusee(tmp_path, decision, options, message):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(unite(1))
+    p.compter(unite(1))
+    p.compter(decision)
+    arguments = {"ligne": 0, "operateur": "Ingrid", "motif": "ok",
+                 "aujourdhui": date(2026, 12, 15)} | options  # fmt: skip
+    with pytest.raises(ErreurPreparation, match=message):
+        p.accepter(p.etat["en_attente"][0]["id"], **arguments)
+    p = Preparation(LISTE, tmp_path)
+    assert len(p.etat["en_attente"]) == 1 and compteurs(p) == [(0, 0), (2, 0)]
+
+
+def test_accepter_distingue_ce_qui_est_saisi(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(douteuse(lecture={"lot": "FAUX1", "peremption": "2027-05"}))
+    d = p.accepter(p.etat["en_attente"][0]["id"], 0, "Ingrid", "ok", "", "2027-05")
+    assert d["lecture"] == {"lot": None, "peremption": "2027-05"}
+    message = d["raisons"][0]["message"]
+    assert "lot saisi : aucun" in message and "péremption saisie" not in message
+
+
+def test_annuler_une_decision_humaine(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(douteuse())
+    p.accepter(p.etat["en_attente"][0]["id"], 0, "Ingrid", "ok")
+    p.annuler()  # trace impossible
+    p = Preparation(LISTE, tmp_path)
+    assert len(p.etat["en_attente"]) == 1 and compteurs(p) == [(0, 0), (0, 0)]
+
+
+def test_non_conforme_reste_non_conforme(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(unite(0, "NON_CONFORME"), "abc")
+    assert p.compter(unite(0, "NON_CONFORME"), "abc")["statut"] == "NON_CONFORME"
+    assert len(p.etat["en_attente"]) == 1
+
+
+def test_etat_d_avant_la_file_d_attente(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.compter(unite())
+    etat = json.loads(p.chemin.read_text(encoding="utf-8"))
+    del etat["en_attente"]
+    for l in etat["lignes"]:
+        del l["a_la_main"]
+    p.chemin.write_text(json.dumps(etat), encoding="utf-8")
+    assert compteurs(Preparation(LISTE, tmp_path)) == [(1, 0), (0, 0)]
+
+
 # --- Branchement sur le poste -----------------------------------------------
 
 
@@ -181,10 +277,14 @@ def test_poste_sans_trace_ne_compte_pas(tmp_path):
     def plante(images):
         raise RuntimeError
 
+    attente = Preparation(LISTE, tmp_path / "prep").etat["en_attente"]
+    assert [codes(a["decision"]) for a in attente] == [["TRACE_IMPOSSIBLE"]]
     po.controler = plante  # erreur ET pas de trace : l'unité précédente reste comptée
     po.traiter_objet()
     assert compteurs(Preparation(LISTE, tmp_path / "prep")) == [(1, 0), (0, 0)]
     assert port.ecrit == [b"C\n", b"V\n", b"V\n"]
+    # L'objet en erreur est aussi dans le bac à vérifier : il est dans la file.
+    assert len(Preparation(LISTE, tmp_path / "prep").etat["en_attente"]) == 2
 
 
 def test_poste_reponse_impossible_ne_compte_pas(tmp_path):

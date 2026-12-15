@@ -101,11 +101,16 @@ sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
 | `DEJA_COMPTE` | A_VERIFIER | Les mêmes photos ont déjà servi dans cette préparation (interface). |
 | `QUANTITE_INCONNUE` | A_VERIFIER | `quantite` absente de la liste, ou pas un entier d'au moins 1. |
 | `PREPARATION_INDISPONIBLE` | A_VERIFIER | Compteur illisible ou impossible à enregistrer. |
+| `TRACE_IMPOSSIBLE` | A_VERIFIER | Unité conforme, mais traçabilité non écrite (poste). |
 | `LECTURE_IA_SEULE` | A_VERIFIER | Valeur lue seulement par l'IA de secours. |
 | `DESACCORD_OCR_IA` | A_VERIFIER | L'OCR et l'IA de secours ne lisent pas la même chose. |
 
 Une unité comptée (ou en trop) ajoute à la décision
 `"compteur": {"nom": "Actisoufre", "valide": 1, "attendu": 2}`.
+
+Après une décision humaine, le journal reçoit le statut `ACCEPTE_A_LA_MAIN` ou
+`ECARTE_A_LA_MAIN`, et une première raison `DECISION_HUMAINE` (nom, motif, valeurs saisies,
+statut d'origine).
 
 ## État d'une préparation (`data/preparations/<patient>.json`)
 
@@ -116,11 +121,13 @@ Une unité comptée (ou en trop) ajoute à la décision
   "debut": "2026-12-15T10:00:00+01:00",
   "maj": "2026-12-15T10:42:00+01:00",
   "lignes": [
-    {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "attendu": 2, "valide": 1, "en_trop": 0}
+    {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "attendu": 2, "valide": 1, "a_la_main": 0, "en_trop": 0}
   ],
-  "empreintes": ["... empreintes SHA-256 des fichiers déjà comptés (interface) ..."]
+  "empreintes": ["... empreintes SHA-256 des fichiers déjà utilisés (interface) ..."],
+  "en_attente": [{"id": "3f2a...", "ligne": 0, "decision": "... la décision ci-dessus ..."}]
 }
 ```
 
-`attendu` vaut `null` si la quantité n'est pas connue. Ce fichier est géré par
+`attendu` vaut `null` si la quantité n'est pas connue. `en_attente[].ligne` est l'indice de
+la ligne (à partir de 0), ou `null` si le médicament n'est pas rattaché à la liste. Ce fichier est géré par
 `ia_integration/preparation.py` : ne pas le modifier à la main.

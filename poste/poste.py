@@ -109,16 +109,19 @@ class Poste:
             decision = self._analyser(images)
             # Ici et non dans le fil d'analyse : une analyse hors délai ne doit
             # pas être comptée.
-            if self.preparation is not None:
-                decision = self.preparation.compter(decision)
+            decision = self._compter(decision)
             statut = decision.get("statut")
             detail = "; ".join(r["message"] for r in decision.get("raisons", []))
         except DelaiDepasse:
             statut, detail = "ERREUR", f"délai d'analyse dépassé ({self.delai_analyse:g} s)"
-            decision = decision_erreur("DELAI_DEPASSE", detail, self.patient_id, images)
+            decision = self._compter(
+                decision_erreur("DELAI_DEPASSE", detail, self.patient_id, images)
+            )
         except Exception as e:  # tout imprévu : le médicament part à vérifier
             statut, detail = "ERREUR", f"{type(e).__name__} : {e}"
-            decision = decision_erreur("ERREUR_POSTE", detail, self.patient_id, images)
+            decision = self._compter(
+                decision_erreur("ERREUR_POSTE", detail, self.patient_id, images)
+            )
 
         code = CONFORME if statut == "CONFORME" else A_VERIFIER
         # La trace est écrite avant de répondre : un médicament accepté sans
@@ -127,16 +130,25 @@ class Poste:
             enregistrer(decision, self.journal)
         except Exception as e:
             code, detail = A_VERIFIER, f"{detail} ; traçabilité impossible : {e}"
-            self._annuler_comptage(decision)
+            if statut == "CONFORME":
+                # L'unité part à vérifier : elle quitte le compteur pour la file.
+                self._annuler_comptage(decision)
+                raison = {"code": "TRACE_IMPOSSIBLE", "gravite": "A_VERIFIER", "message": detail}
+                self._compter(decision | {"statut": "A_VERIFIER", "raisons": [raison]})
         try:
             self.carte.envoyer(code)
         except Exception:  # la carte n'a pas accepté l'unité : ne pas la compter
-            self._annuler_comptage(decision)
+            if code == CONFORME:
+                self._annuler_comptage(decision)
             raise
         compteur = decision.get("compteur")
         if code == CONFORME and compteur:
             detail = f"{compteur['nom']} {compteur['valide']}/{compteur['attendu']}"
         return Resultat(code, statut, detail, dossier)
+
+    def _compter(self, decision: dict) -> dict:
+        """Compte l'unité, ou la met en attente d'une décision humaine."""
+        return decision if self.preparation is None else self.preparation.compter(decision)
 
     def _annuler_comptage(self, decision: dict) -> None:
         if not decision.get("compteur"):  # cet objet n'a pas été compté

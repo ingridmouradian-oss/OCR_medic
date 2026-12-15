@@ -2,8 +2,10 @@
 
 import csv
 import json
+import re
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from ia_integration import controle, evaluer, preparation, tracabilite
@@ -57,31 +59,81 @@ def test_interface_streamlit(tmp_path, monkeypatch):
     app.run()
     assert not app.exception
     assert "P001" in app.sidebar.selectbox[0].options
-    assert [t.label for t in app.tabs] == ["Contrôle", "Bilan", "Historique"]
+    assert [t.label for t in app.tabs] == ["Contrôle", "À vérifier", "Bilan", "Historique"]
 
 
-def test_interface_compte_une_seule_fois_les_memes_photos(tmp_path, monkeypatch):
+@pytest.fixture
+def app(tmp_path, monkeypatch):
     monkeypatch.setattr(preparation, "DOSSIER", tmp_path)
     monkeypatch.setattr(tracabilite.enregistrer, "__defaults__", (tmp_path / "journal.csv",))
     app = AppTest.from_file(str(RACINE / "ia_integration" / "app.py"), default_timeout=60)
     app.run()
-    app.sidebar.selectbox[0].select("P001").run()
+    app.sidebar.selectbox[0].select("P001")
+    app.radio(key="source").set_value("Fichiers").run()
+    return app
 
-    def controler(lot):
-        contenu = json.dumps(LECTURE | {"lot": lot}).encode()
-        app.file_uploader[1].upload("lecture.json", contenu, "application/json").run()
-        app.button[0].click().run()
-        assert not app.exception
 
-    def etat():
-        return json.loads((tmp_path / "P001.json").read_text(encoding="utf-8"))["lignes"][0]
+def controler(app, **champs):
+    contenu = json.dumps(LECTURE | champs).encode()
+    depot = next(f for f in app.file_uploader if f.label == "Lecture JSON")
+    depot.upload("lecture.json", contenu, "application/json").run()
+    app.button(key="lancer").click().run()
+    assert not app.exception
 
-    controler("A1234")
-    assert (etat()["valide"], etat()["en_trop"]) == (1, 0)
-    app.button[0].click().run()  # second clic, mêmes fichiers
-    assert (etat()["valide"], etat()["en_trop"]) == (1, 0)
-    assert any("DEJA_COMPTE" in m.value for m in app.markdown)
-    controler("B5678")  # une autre unité : la liste n'en prévoit qu'une
-    assert (etat()["valide"], etat()["en_trop"]) == (1, 1)
-    assert any("UNITE_EN_TROP" in m.value for m in app.markdown)
+
+def etat(tmp_path):
+    return json.loads((tmp_path / "P001.json").read_text(encoding="utf-8"))
+
+
+def affiche(app, texte):
+    return any(texte in m.value for m in app.markdown)
+
+
+def test_interface_compte_une_seule_fois_les_memes_photos(app, tmp_path):
+    controler(app, lot="A1234")
+    assert etat(tmp_path)["lignes"][0]["valide"] == 1 and affiche(app, "✅ CONFORME")
+    controler(app, lot="A1234")  # mêmes fichiers
+    assert affiche(app, "Ces photos ont déjà servi")
+    assert etat(tmp_path)["en_attente"] == []
+    controler(app, lot="B5678")  # une autre unité : la liste n'en prévoit qu'une
+    ligne = etat(tmp_path)["lignes"][0]
+    assert (ligne["valide"], ligne["en_trop"]) == (1, 1)
+    assert affiche(app, "Unité en trop")
     assert any(s.value == "Unités en trop (1)" for s in app.subheader)
+
+
+def test_interface_acceptation_a_la_main(app, tmp_path):
+    controler(app, lot=None)
+    id_ = etat(tmp_path)["en_attente"][0]["id"]
+    assert affiche(app, "⚠️ À VÉRIFIER") and etat(tmp_path)["lignes"][0]["valide"] == 0
+
+    app.button(key=f"accepter_{id_}").click().run()  # sans nom ni motif
+    assert any("obligatoires" in e.value for e in app.error)
+
+    app.text_input(key="operateur").set_value("Ingrid")
+    app.text_input(key=f"lot_{id_}").set_value("A1234")
+    app.text_input(key=f"motif_{id_}").set_value("lot lu à l'oeil")
+    app.button(key=f"accepter_{id_}").click().run()
+    assert not app.exception and not app.error
+    assert etat(tmp_path)["en_attente"] == [] and etat(tmp_path)["lignes"][0]["valide"] == 1
+    with open(tmp_path / "journal.csv", newline="", encoding="utf-8") as f:
+        lignes = list(csv.DictReader(f))
+    assert [l["statut"] for l in lignes] == ["A_VERIFIER", "ACCEPTE_A_LA_MAIN"]
+    assert lignes[1]["lot"] == "A1234" and "Ingrid" in lignes[1]["raisons"]
+
+
+def test_interface_non_conforme_seulement_ecartable(app, tmp_path):
+    controler(app, peremption="2020-01")
+    id_ = etat(tmp_path)["en_attente"][0]["id"]
+    assert affiche(app, "⛔ NON CONFORME") and app.button(key=f"accepter_{id_}").disabled
+    app.text_input(key="operateur").set_value("Ingrid")
+    app.text_input(key=f"motif_{id_}").set_value("périmé")
+    app.button(key=f"ecarter_{id_}").click().run()
+    assert etat(tmp_path)["en_attente"] == [] and etat(tmp_path)["lignes"][0]["valide"] == 0
+
+
+def test_chaque_raison_a_sa_phrase():
+    source = (RACINE / "ia_integration" / "app.py").read_text(encoding="utf-8")
+    doc = (RACINE / "docs" / "format_json.md").read_text(encoding="utf-8")
+    codes = re.findall(r"^\| `([A-Z_]+)` \| (?:NON_CONFORME|A_VERIFIER)", doc, re.M)
+    assert len(codes) > 15 and [c for c in codes if f'"{c}":' not in source] == []

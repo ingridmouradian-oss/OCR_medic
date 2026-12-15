@@ -21,6 +21,8 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Réglages et mesures sur de vraies photos | En cours (6 médicaments, 10 photos) |
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
 | Suivi d'une préparation : compteur par ligne, unité en trop, bilan, reprise | Fait |
+| Décision humaine sur les unités à vérifier (accepter, écarter), tracée | Fait |
+| Photos prises à la webcam depuis l'interface | Fait, testé avec une caméra simulée ; **pas encore avec la vraie webcam** |
 | Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
 | Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit, **ni compilé ni essayé sur la carte** |
 | Réglage de la webcam (résolution, mise au point, exposition) | En cours : exposition trouvée, **netteté insuffisante pour lire** |
@@ -92,8 +94,19 @@ streamlit run ia_integration/app.py
 ```
 
 1. Choisir le patient.
-2. Déposer une ou plusieurs photos du **même** médicament.
-3. Lancer le contrôle. Les compteurs de la préparation s'affichent au-dessus.
+2. Prendre une photo du dessus, puis du dessous du **même** médicament avec la webcam
+   (ou choisir « Fichiers » pour déposer des photos).
+3. Lancer le contrôle. Le résultat s'affiche en grand, avec la raison en clair.
+4. Passer à l'unité suivante, même si la précédente est à vérifier : elle attend dans
+   l'onglet « À vérifier ».
+
+Les barres en haut montrent l'avancement de chaque médicament de la liste.
+
+La webcam passe par le navigateur, en 1920 × 1080 si elle le permet : cela marche aussi
+quand l'application tourne sous WSL. Le navigateur demande l'autorisation la première
+fois ; s'il y a plusieurs caméras, on choisit la bonne dans ses réglages. Ouvrir
+l'application par `http://localhost:8501` : les navigateurs bloquent la caméra sur une
+adresse réseau sans HTTPS.
 
 L'onglet « Bilan » résume la préparation en cours (voir
 [Suivre une préparation](#suivre-une-préparation)). L'onglet « Historique » affiche les contrôles déjà faits. Les listes de préparation sont
@@ -151,6 +164,18 @@ En cas de doute, l'unité n'est pas comptée et part à vérifier : quantité ab
 liste, état illisible, écriture ou traçabilité impossible. Si la liste du patient change
 en cours de route, il faut commencer une nouvelle préparation. Dans l'interface, les mêmes
 photos ne comptent qu'une fois, même après un second clic.
+
+**Unités à vérifier.** Les unités A_VERIFIER et NON_CONFORME, venues de l'interface ou du
+poste, vont dans une file d'attente et ne bloquent pas la suite. Dans l'onglet
+« À vérifier », une personne reprend l'unité, la compare à sa photo, puis :
+- **l'accepte** : elle confirme le médicament de la liste, corrige au besoin le lot et la
+  péremption, et l'unité est comptée (« dont à la main » dans le bilan) ;
+- ou **l'écarte** : l'unité n'est pas comptée.
+
+Le nom de la personne et le motif sont obligatoires. La décision ajoute une ligne au
+journal (`ACCEPTE_A_LA_MAIN` ou `ECARTE_A_LA_MAIN`) ; la ligne du contrôle d'origine n'est
+pas modifiée. Une unité NON_CONFORME, périmée ou en trop ne peut pas être acceptée. Tant
+qu'une unité attend, la préparation n'est pas complète.
 
 La commande `ia_integration.controle` contrôle une unité sans la compter.
 
@@ -290,7 +315,7 @@ en priorité.
 pytest
 ```
 
-346 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+362 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -512,8 +537,10 @@ synthétiques.
 
 ## Limites connues
 
-- **Une unité A_VERIFIER acceptée ensuite à la main n'est pas comptée.** Sa ligne reste
-  incomplète dans le bilan : il n'y a pas encore de moyen de la valider dans l'interface.
+- **Le nom saisi pour une décision humaine n'est pas vérifié** : il n'y a pas de connexion
+  par utilisateur.
+- **L'interface n'analyse qu'une unité à la fois** : il faut attendre la fin de la lecture
+  avant de passer à la suivante.
 - **Le compteur compte des passages, pas des objets.** Sur le poste, la même unité
   repassée deux fois compte deux fois. Ne pas utiliser l'interface et le poste exactement
   en même temps pour le même patient.
