@@ -31,7 +31,12 @@ from ia_integration.preparation import (  # noqa: E402
     nouvelle_preparation,
 )
 from ia_integration.referentiel import charger_referentiel  # noqa: E402
-from ia_integration.tracabilite import COLONNES, enregistrer, lire_historique  # noqa: E402
+from ia_integration.tracabilite import (  # noqa: E402
+    COLONNES,
+    champs_de_la_boite,
+    enregistrer,
+    lire_historique,
+)
 from ia_integration.verification import (  # noqa: E402
     A_VERIFIER,
     CONFORME,
@@ -78,6 +83,7 @@ PHRASES = {
     "PEREMPTION_PROCHE": "La date de péremption est proche",
     "PEREMPTION_ILLISIBLE": "La date de péremption n'a pas pu être lue",
     "LOT_ILLISIBLE": "Le numéro de lot n'a pas pu être lu",
+    "BOITE_DIFFERENTE": "L'unité ne correspond pas à la boîte saisie",
     "DESACCORD_VUES": "Les photos se contredisent",
     "CONFIANCE_FAIBLE": "Un champ est lu avec peu de certitude",
     "LECTURE_IA_SEULE": "Valeur lue seulement par l'IA de secours",
@@ -92,7 +98,7 @@ PHRASES = {
 }
 # Raisons dont le détail est clair sans connaître l'OCR (ni score, ni texte brut).
 DETAILS_CLAIRS = {"ABSENT_LISTE", "MAUVAIS_DOSAGE", "PERIME", "PEREMPTION_PROCHE",
-                  "DESACCORD_VUES", "UNITE_EN_TROP", "QUANTITE_INCONNUE"}  # fmt: skip
+                  "DESACCORD_VUES", "BOITE_DIFFERENTE", "UNITE_EN_TROP", "QUANTITE_INCONNUE"}  # fmt: skip
 ETAPES = {"pretraitement": "Préparation des images", "ocr": "Lecture OCR",
           "extraction": "Extraction des champs", "verification": "Vérification"}  # fmt: skip
 
@@ -430,6 +436,7 @@ def choisir_photos(cle: int) -> list:
 
 
 def controler(prescription, preparation, reglages, photos, lecture_json) -> None:
+    boites = preparation.boites()  # avant la lecture, comme le poste
     if lecture_json:
         lecture = json.loads(lecture_json.getvalue())
         images = lecture.get("images") or []
@@ -446,7 +453,7 @@ def controler(prescription, preparation, reglages, photos, lecture_json) -> None
         except llm_secours.ErreurIA as e:
             st.warning(f"IA de secours indisponible, contrôle sans elle : {e}")
     debut = time.perf_counter()
-    decision = verifier(lecture, prescription, referentiel(), **config.seuils(reglages))
+    decision = verifier(lecture, prescription, referentiel(), boites=boites, **config.seuils(reglages))
     lecture.setdefault("durees", {})["verification"] = round(time.perf_counter() - debut, 2)
     # Compter avant de tracer : la trace porte le statut final.
     decision = preparation.compter(
@@ -483,24 +490,44 @@ def deja_traitee(decision: dict, preparation) -> bool:
                for a in preparation.etat["en_attente"])  # fmt: skip
 
 
+def de_la_boite(lecture: dict, champ: str) -> bool:
+    return (lecture.get("sources") or {}).get(champ) == "boite"
+
+
+def titre_champ(lecture: dict, champ: str, titre: str, sinon: str = "") -> str:
+    """Ne pas faire passer pour lu un lot ou une date saisis d'après la boîte."""
+    return f"{titre} (d'après la boîte)" if de_la_boite(lecture, champ) else titre + sinon
+
+
 def afficher_champs(decision: dict, reglages: dict, expert: bool) -> None:
     lecture = decision.get("lecture") or {}
     confiances = lecture.get("confiance") or {}
     medicament = decision.get("medicament") or {}
     doses = lecture.get("dosages") or []
+
+    def confiance(champ: str) -> float | None:
+        # Une valeur saisie d'après la boîte n'a pas de confiance de lecture.
+        return None if de_la_boite(lecture, champ) else confiances.get(champ, 0.0)
+
     champs = [
         ("Nom", medicament.get("nom"), medicament.get("score", 0.0)),
         ("Dosage", ", ".join(d["valeur"] for d in doses),
          min((d["confiance"] for d in doses), default=0.0)),
-        ("Lot", lecture.get("lot"), confiances.get("lot", 0.0)),
-        ("Péremption", peremption_lisible(lecture.get("peremption")),
-         confiances.get("peremption", 0.0)),
+        (titre_champ(lecture, "lot", "Lot"), lecture.get("lot"), confiance("lot")),
+        (titre_champ(lecture, "peremption", "Péremption"),
+         peremption_lisible(lecture.get("peremption")), confiance("peremption")),
     ]  # fmt: skip
     html(theme.tuiles(*(
-        theme.tuile(titre, valeur, float(conf) if expert and valeur else None,
+        theme.tuile(titre, valeur, float(conf) if expert and valeur and conf is not None else None,
                     reglages["seuil_confiance"])
         for titre, valeur, conf in champs
     )))  # fmt: skip
+    boite = decision.get("boite")
+    saisis = [nom for champ, nom in (("lot", "Lot"), ("peremption", "Péremption"))
+              if de_la_boite(lecture, champ)]  # fmt: skip
+    if boite and saisis:
+        st.caption(f"{' et '.join(saisis)} non lus sur l'unité : saisis d'après la boîte par "
+                   f"{boite['saisi_par']}, le {date_lisible(boite['saisi_le'])}")  # fmt: skip
 
 
 def details_expert(decision: dict) -> None:
@@ -586,10 +613,11 @@ def examiner(preparation: Preparation, attente: dict, operateur: str, expert: bo
                     placeholder="Choisir après avoir lu l'emballage", key=f"ligne_{id_}",
                 )  # fmt: skip
                 c1, c2 = st.columns(2)
-                lot = c1.text_input("Lot lu sur l'emballage", value=lecture.get("lot") or "",
+                lot = c1.text_input(titre_champ(lecture, "lot", "Lot", " lu sur l'emballage"), value=lecture.get("lot") or "",
                                     key=f"lot_{id_}")  # fmt: skip
                 avant = peremption_lisible(lecture.get("peremption"))
-                peremption = c2.text_input("Péremption (ex. 05/2027)", value=avant,
+                peremption = c2.text_input(titre_champ(lecture, "peremption", "Péremption",
+                                                       " (ex. 05/2027)"), value=avant,
                                            key=f"per_{id_}")  # fmt: skip
                 if peremption == avant:
                     peremption = None  # inchangée : garder la valeur de l'OCR
@@ -614,6 +642,61 @@ def examiner(preparation: Preparation, attente: dict, operateur: str, expert: bo
             st.error(str(e))
         else:
             st.rerun()
+
+
+# --- Boîtes -----------------------------------------------------------------
+
+
+def page_boites(preparation: Preparation) -> None:
+    st.markdown(
+        "Avant de charger la machine, recopier le lot et la péremption de chaque boîte. Ils "
+        "servent quand ils ne sont pas imprimés sur l'unité découpée."
+    )
+    st.markdown("**Une seule boîte à la fois par médicament.** Pour changer de boîte, attendre "
+                "que toutes les unités de l'ancienne soient contrôlées.")  # fmt: skip
+    personne = st.text_input("Votre nom (écrit dans la traçabilité)", key="personne_boite")
+    boites = {(b["nom"], b["dosage"]): b for b in preparation.etat["boites"]}
+    vues = set()
+    for i, l in enumerate(preparation.etat["lignes"]):
+        identite = (l["nom"], l["dosage"])
+        if identite in vues:  # même médicament sur deux lignes : même boîte
+            continue
+        vues.add(identite)
+        with st.container(key=f"unite_boite_{i}"):
+            saisir_boite(preparation, i, l, boites.get(identite), personne)
+
+
+def saisir_boite(preparation: Preparation, i: int, ligne: dict, boite: dict | None,
+                 personne: str) -> None:  # fmt: skip
+    if boite:
+        html(theme.patient(libelle(ligne), f"Saisie par {boite['saisi_par']}, le "
+                           f"{date_lisible(boite['saisi_le'])}", theme.pastille("Boîte saisie", "ok")))  # fmt: skip
+    else:
+        html(theme.patient(libelle(ligne), "", theme.pastille("Non saisie", "neutre")))
+    # La clé suit la boîte : après « Effacer », l'ancien lot ne reste pas affiché.
+    cle = f"{i}_{boite['saisi_le'] if boite else ''}"
+    with st.form(f"boite_{i}", border=False):
+        c1, c2, c3, c4 = st.columns([3, 3, 2, 2], vertical_alignment="bottom")
+        lot = c1.text_input("Lot de la boîte", value=boite["lot"] if boite else "", key=f"b_lot_{cle}")
+        peremption = c2.text_input(
+            "Péremption (ex. 05/2027)", key=f"b_per_{cle}",
+            value=peremption_lisible(boite["peremption"]) if boite else "",
+        )  # fmt: skip
+        enregistrer_ = c3.form_submit_button("Enregistrer", type="primary", width="stretch",
+                                             key=f"b_ok_{i}")  # fmt: skip
+        effacer = c4.form_submit_button("Effacer", width="stretch", disabled=boite is None,
+                                        key=f"b_non_{i}")  # fmt: skip
+    if not (enregistrer_ or effacer):
+        return
+    try:
+        if effacer:
+            preparation.effacer_boite(i)
+        else:
+            preparation.saisir_boite(i, lot, peremption, personne)
+    except (OSError, ValueError) as e:
+        st.error(str(e))
+    else:
+        st.rerun()
 
 
 # --- Bilan ------------------------------------------------------------------
@@ -681,8 +764,11 @@ def page_historique(bac: dict, expert: bool) -> None:
         entetes = ["Patient", *entetes[:-1], "Dose lue", "Confiance", "Moteur", "Raison"]
     corps = []
     for l in reversed(lignes[-LIGNES_HISTORIQUE:]):
+        boite = champs_de_la_boite(l["source"])
         ligne = [theme.serre(date_lisible(l["horodatage"])), l["medicament"] or "Non identifié",
-                 l["lot"], theme.serre(peremption_lisible(l["peremption"]) or "—"),
+                 l["lot"] + (" (boîte)" if "lot" in boite else ""),
+                 theme.serre((peremption_lisible(l["peremption"]) or "—")
+                             + (" (boîte)" if "peremption" in boite else "")),
                  badge_statut(l["statut"]), raison_historique(l, expert)]  # fmt: skip
         if expert:
             confiance = f"{float(l['confiance_globale'] or 0):.0%}"
@@ -803,7 +889,7 @@ def page_bac(bac: dict, reglages: dict, expert: bool) -> None:
     with gauche:
         liste_preparation(bac)
     with droite:
-        onglets = st.tabs(["Contrôle", "À vérifier", "Bilan", "Historique"]
+        onglets = st.tabs(["Contrôle", "À vérifier", "Boîtes", "Bilan", "Historique"]
                           + (["Réglages"] if expert else []))  # fmt: skip
         with onglets[0]:
             if bac["preparation"] is None:
@@ -814,11 +900,14 @@ def page_bac(bac: dict, reglages: dict, expert: bool) -> None:
             if bac["preparation"] is not None:
                 page_a_verifier(bac["preparation"], expert)
         with onglets[2]:
-            page_bilan(bac)
+            if bac["preparation"] is not None:
+                page_boites(bac["preparation"])
         with onglets[3]:
+            page_bilan(bac)
+        with onglets[4]:
             page_historique(bac, expert)
         if expert:
-            with onglets[4]:
+            with onglets[5]:
                 page_reglages(reglages)
 
 

@@ -10,6 +10,7 @@ from ia_integration.preparation import (
     Preparation,
     nouvelle_preparation,
     texte_bilan,
+    texte_boites,
 )
 from tests.test_poste import carte, journal, poste
 
@@ -219,7 +220,7 @@ def test_accepter_distingue_ce_qui_est_saisi(tmp_path):
     p = Preparation(LISTE, tmp_path)
     p.compter(douteuse(lecture={"lot": "FAUX1", "peremption": "2027-05"}))
     d = p.accepter(p.etat["en_attente"][0]["id"], 0, "Ingrid", "ok", "", "2027-05")
-    assert d["lecture"] == {"lot": None, "peremption": "2027-05"}
+    assert d["lecture"] == {"lot": None, "peremption": "2027-05", "sources": {"lot": "saisie"}}
     message = d["raisons"][0]["message"]
     assert "lot saisi : aucun" in message and "péremption saisie" not in message
 
@@ -298,3 +299,65 @@ def test_poste_reponse_impossible_ne_compte_pas(tmp_path):
     with pytest.raises(OSError):
         poste(tmp_path, c, lambda i: unite(), preparation=p).traiter_objet()
     assert compteurs(Preparation(LISTE, tmp_path / "prep")) == [(0, 0), (0, 0)]
+
+
+# --- Boîtes ------------------------------------------------------------------
+
+JOUR = date(2026, 12, 17)
+
+
+def test_saisir_modifier_effacer_une_boite(tmp_path):
+    p, autre = Preparation(LISTE, tmp_path), Preparation(LISTE, tmp_path)
+    assert p.boites() == [] and "Valium" in texte_boites(p)
+    b = p.saisir_boite(0, " pa 170 ", "05/2027", " Ingrid ", JOUR)
+    assert (b["nom"], b["lot"], b["peremption"], b["saisi_par"]) == ("Valium", "PA 170", "2027-05", "Ingrid")
+    assert autre.boites() == [b]  # le poste voit la saisie sans redémarrer
+    p.saisir_boite(0, "B2", "06/2028", "Ingrid", JOUR)
+    p.saisir_boite(1, "C3", "06/2028", "Ingrid", JOUR)
+    assert sorted(b["lot"] for b in p.boites()) == ["B2", "C3"]
+    assert "toute la liste" in texte_boites(p)
+    p.effacer_boite(0)
+    assert [b["lot"] for b in autre.boites()] == ["C3"]
+    assert nouvelle_preparation(LISTE, tmp_path).boites() == []
+
+
+@pytest.mark.parametrize("lot, peremption, personne, message", [
+    ("", "05/2027", "Ingrid", "lot"), (" - ", "05/2027", "Ingrid", "lot"),
+    ("A1", "", "Ingrid", "non comprise"), ("A1", "13/2027", "Ingrid", "non comprise"),
+    ("A1", "11/2026", "Ingrid", "périmée"), ("A1", "05/2027", " ", "nom de la personne"),
+])  # fmt: skip
+def test_saisie_de_boite_refusee(tmp_path, lot, peremption, personne, message):
+    p = Preparation(LISTE, tmp_path)
+    with pytest.raises(ErreurPreparation, match=message):
+        p.saisir_boite(0, lot, peremption, personne, JOUR)
+    assert p.boites() == []
+
+
+def test_boites_absentes_des_anciens_etats_et_abimees(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.saisir_boite(0, "A1", "05/2027", "Ingrid", JOUR)
+    etat = json.loads(p.chemin.read_text(encoding="utf-8"))
+    etat["boites"][0]["peremption"] = "bientôt"
+    p.chemin.write_text(json.dumps(etat), encoding="utf-8")
+    with pytest.raises(ErreurPreparation):
+        p.boites()
+    del etat["boites"]
+    p.chemin.write_text(json.dumps(etat), encoding="utf-8")
+    assert p.boites() == []
+
+
+def test_compter_et_annuler_gardent_les_boites(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    p.saisir_boite(0, "A1", "05/2027", "Ingrid", JOUR)
+    p.compter(unite())
+    p.annuler()
+    assert compteurs(p) == [(0, 0), (0, 0)] and [b["lot"] for b in p.boites()] == ["A1"]
+
+
+def test_lot_corrige_a_la_main_ne_vient_plus_de_la_boite(tmp_path):
+    p = Preparation(LISTE, tmp_path)
+    d = unite(0, "A_VERIFIER")
+    d["lecture"] = {"lot": "A1", "peremption": "2099-01", "sources": {"lot": "boite", "peremption": "boite"}}
+    p.compter(d)
+    tracee = p.accepter(p.etat["en_attente"][0]["id"], 0, "Ingrid", "lu à l'oeil", lot="B2")
+    assert tracee["lecture"]["sources"] == {"lot": "saisie", "peremption": "boite"}

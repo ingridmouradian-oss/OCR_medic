@@ -71,7 +71,7 @@ def test_interface_streamlit(tmp_path, monkeypatch):
     assert not app.exception
     app.button(key="ouvrir_P001").click().run()
     assert not app.exception
-    assert [t.label for t in app.tabs] == ["Contrôle", "À vérifier", "Bilan", "Historique"]
+    assert [t.label for t in app.tabs] == ["Contrôle", "À vérifier", "Boîtes", "Bilan", "Historique"]
 
 
 @pytest.fixture
@@ -146,6 +146,32 @@ def test_interface_non_conforme_seulement_ecartable(app, tmp_path):
     app.text_input(key=f"motif_{id_}").set_value("périmé")
     app.button(key=f"ecarter_{id_}").click().run()
     assert etat(tmp_path)["en_attente"] == [] and etat(tmp_path)["lignes"][0]["valide"] == 0
+
+
+def test_interface_saisie_d_une_boite(app, tmp_path):
+    def champ(debut):
+        return next(t for t in app.text_input if t.key.startswith(debut))
+
+    app.button(key="b_ok_0").click().run()
+    assert any("obligatoire" in e.value for e in app.error)
+    app.text_input(key="personne_boite").set_value("Ingrid")
+    champ("b_lot_0").set_value("pa 170")
+    champ("b_per_0").set_value("05/2035")
+    app.button(key="b_ok_0").click().run()
+    assert not app.exception and not app.error and affiche(app, "Boîte saisie")
+
+    controler(app, lot=None, peremption=None)
+    assert affiche(app, ">CONFORME<") and "Lot (d'après la boîte)" in html.unescape(ecrans(app))
+    assert "saisis d'après la boîte par Ingrid" in ecrans(app)
+    with open(tmp_path / "journal.csv", newline="", encoding="utf-8") as f:
+        ligne = list(csv.DictReader(f))[-1]
+    assert (ligne["lot"], ligne["peremption"]) == ("PA 170", "2035-05")
+    assert "d'après la boîte : lot, peremption (saisie par Ingrid le" in ligne["source"]
+    assert tracabilite.champs_de_la_boite(ligne["source"]) == {"lot", "peremption"}
+    assert tracabilite.champs_de_la_boite("ocr") == set()
+
+    app.button(key="b_non_0").click().run()
+    assert etat(tmp_path)["boites"] == [] and champ("b_lot_0").value == ""
 
 
 def test_chaque_raison_a_sa_phrase():

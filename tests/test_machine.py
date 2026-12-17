@@ -530,3 +530,30 @@ def test_port_introuvable(tmp_path):
 def test_machine_reelle_exige_un_patient():
     with pytest.raises(SystemExit):
         main(["--port", "COM5"])
+
+
+def test_boite_prise_en_compte_par_la_machine(tmp_path, monkeypatch):
+    """Vraie chaîne sauf l'OCR : boîte saisie dans l'interface, unité sans lot ni date."""
+    from ia_integration.referentiel import Medicament
+    from poste.poste import creer_controleur
+    from vision_ocr import pipeline
+
+    def lire(images, moteur, details):
+        # Boîte changée pendant l'analyse : l'unité photographiée sort de l'ancienne.
+        interface.saisir_boite(0, "NOUVELLE", "01/2035", "Ingrid")
+        return {"texte_brut": "DOLIPRANE\n500 mg", "nom": None, "lot": None, "peremption": None,
+                "dosages": [{"valeur": "500 mg", "confiance": 0.9}], "confiance": {},
+                "images": ["photo.jpg"], "durees": {}}
+
+    monkeypatch.setattr(pipeline, "analyser", lire)
+    interface, preparation = (Preparation(PRESCRIPTION, tmp_path / "prep") for _ in range(2))
+    interface.saisir_boite(0, "A1234", "05/2035", "Ingrid")
+    c = ControlePatient(
+        creer_controleur(PRESCRIPTION, [Medicament("1", "DOLIPRANE", "500 mg", "gélule")], None,
+                         boites=preparation.boites),
+        preparation, tmp_path / "journal.csv")
+    c.demander("photo.jpg")
+    assert attendre_resultat(c) == "CONFORME"
+    c.fermer()
+    journal = (tmp_path / "journal.csv").read_text(encoding="utf-8")
+    assert "A1234" in journal and "d'après la boîte" in journal and "NOUVELLE" not in journal

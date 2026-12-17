@@ -8,12 +8,16 @@ Statut :
   lue seulement par l'IA de secours ;
 - sinon CONFORME.
 
+Lot et péremption peuvent venir de la boîte, saisis par une personne avant de charger
+la machine (voir `_completer_par_boite`). Le nom et le dosage, jamais.
+
 Le dosage n'est jamais deviné : les doses attendues (liste du patient, à défaut
 référentiel) doivent être retrouvées EXACTEMENT dans la lecture (voir
 extraction.correspond).
 """
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -208,6 +212,39 @@ def _controler_lecture(lecture: dict, raisons: list[Raison], seuil: float):
                               "Nom lu seulement par l'IA de secours ou en désaccord"))  # fmt: skip
 
 
+# Avec ces raisons, rien ne prouve que l'unité sort de la boîte saisie.
+PAS_LA_BOITE = {"MAUVAIS_DOSAGE", "DOSAGE_NON_CONFIRME", "DOSAGE_AMBIGU",
+                "DOSAGE_NON_VERIFIABLE", "PRESENTATION_DIFFERENTE"}  # fmt: skip
+
+
+def _completer_par_boite(lecture: dict, boite: dict, raisons: list[Raison]) -> dict:
+    """Remplit le lot et la péremption NON LUS avec ceux saisis d'après la boîte.
+
+    Une valeur lue garde la priorité. Si elle contredit la boîte, l'unité vient sans
+    doute d'une autre boîte : rien n'est rempli et l'unité part à vérifier.
+    """
+    ecarts = []
+    if lecture.get("lot") and _lot_brut(lecture["lot"]) != _lot_brut(boite["lot"]):
+        ecarts.append(f"lot lu {lecture['lot']}, boîte {boite['lot']}")
+    lue = fin_de_validite(lecture.get("peremption"))
+    if lue and lue != fin_de_validite(boite["peremption"]):
+        ecarts.append(f"péremption lue {lecture['peremption']}, boîte {boite['peremption']}")
+    if ecarts:
+        raisons.append(Raison("BOITE_DIFFERENTE", A_VERIFIER, " ; ".join(ecarts)))
+        return lecture
+    contredits = {d["champ"] for d in lecture.get("desaccords") or []}
+    remplis = {c: boite[c] for c in ("lot", "peremption")
+               if not lecture.get(c) and c not in contredits}  # fmt: skip
+    if not remplis:
+        return lecture
+    sources = (lecture.get("sources") or {}) | dict.fromkeys(remplis, "boite")
+    return lecture | remplis | {"sources": sources}
+
+
+def _lot_brut(lot: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", lot.upper())
+
+
 # --- Entrée principale ------------------------------------------------------
 
 
@@ -218,14 +255,18 @@ def verifier(
     aujourdhui: date | None = None,
     seuil_confiance: float = SEUIL_CONFIANCE,
     delai_peremption_mois: int = DELAI_PEREMPTION_MOIS,
+    boites: list[dict] | None = None,
 ) -> dict:
     """Décision complète pour une lecture (JSON de vision_ocr).
 
     Les seuils viennent des réglages (config.py), qui ne peuvent que les durcir.
+    `boites` : lots et péremptions saisis par ligne de la liste (Preparation.boites).
     """
     valider_prescription(prescription)
     aujourdhui = aujourdhui or date.today()
     raisons: list[Raison] = []
+    source = "ocr+ia" if lecture.get("sources") else "ocr"
+    boite = None
 
     ident = identifier(lecture, referentiel)
     candidat = ident["candidat"]
@@ -261,6 +302,11 @@ def verifier(
             essais, key=lambda e: (len(e[2]), [x.gravite == NON_CONFORME for x in e[2]])
         )
         raisons += raisons_dosage
+        if candidat and not PAS_LA_BOITE & {r.code for r in raisons_dosage}:
+            boite = next((b for b in boites or [] if (b["nom"], b["dosage"])
+                          == (ligne["nom"], ligne.get("dosage"))), None)  # fmt: skip
+        if boite:
+            lecture = _completer_par_boite(lecture, boite, raisons)
 
     _controler_peremption(lecture, aujourdhui, raisons, delai_peremption_mois)
     _controler_lecture(lecture, raisons, seuil_confiance)
@@ -280,7 +326,8 @@ def verifier(
         "controle_dosage": detail_dosage,
         "patient_id": prescription["patient_id"],
         "lecture": lecture,
-        "source": "ocr+ia" if lecture.get("sources") else "ocr",
+        "boite": boite,
+        "source": source,
         "date_controle": aujourdhui.isoformat(),
         "horodatage": datetime.now().astimezone().isoformat(timespec="seconds"),
     }

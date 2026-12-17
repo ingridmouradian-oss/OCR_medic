@@ -42,9 +42,10 @@ class ControlePatient:
 
         reglages = config.charger()
         prescription = charger_prescription(patient)
-        controler = creer_controleur(prescription, charger_referentiel(None),
-                                     creer_moteur(reglages["moteur"]), config.seuils(reglages))
         preparation = (nouvelle_preparation if nouvelle else Preparation)(prescription)
+        controler = creer_controleur(prescription, charger_referentiel(None),
+                                     creer_moteur(reglages["moteur"]), config.seuils(reglages),
+                                     preparation.boites)
         return cls(controler, preparation, dossier_direct=direct.DOSSIER)
 
     def demander(self, photo: str) -> None:

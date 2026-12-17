@@ -79,6 +79,7 @@ actifs : `4 mg/50 mg par 10 ml` ou `4 mg + 50 mg / 10 ml`.
   "controle_dosage": {"attendues": [], "trouvees": [], "manquantes": [], "inexpliquees": [], "illisibles": []},
   "patient_id": "P001",
   "lecture": "... la lecture ci-dessus ...",
+  "boite": null,
   "source": "ocr",
   "date_controle": "2026-12-15",
   "horodatage": "2026-12-15T10:42:00+01:00"
@@ -87,6 +88,12 @@ actifs : `4 mg/50 mg par 10 ml` ou `4 mg + 50 mg / 10 ml`.
 
 `medicament` vaut `null` si le médicament n'est pas identifié. Si seul le nom est
 sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
+
+`boite` : la boîte saisie pour ce médicament (`nom`, `dosage`, `lot`, `peremption`,
+`saisi_par`, `saisi_le`), ou `null`. Si le lot ou la péremption n'étaient pas lus sur l'unité, ils
+sont repris de la boîte et `lecture.sources` vaut `boite` pour ces champs (`saisie` quand une
+personne les a tapés dans l'onglet « À vérifier »). Dans le journal, la colonne `source` l'écrit :
+« ocr ; d'après la boîte : lot, peremption (saisie par ... le ...) ».
 
 ### Codes de raison
 
@@ -104,6 +111,7 @@ sûr, `cis`, `dosage` et `forme` valent `null` (présentation indéterminée).
 | `PEREMPTION_PROCHE` | A_VERIFIER | Péremption dans moins de 3 mois. |
 | `PEREMPTION_ILLISIBLE` | A_VERIFIER | Date non lue. |
 | `LOT_ILLISIBLE` | A_VERIFIER | Lot non lu : traçabilité impossible. |
+| `BOITE_DIFFERENTE` | A_VERIFIER | Le lot ou la date lus sur l'unité ne sont pas ceux de la boîte saisie. |
 | `DESACCORD_VUES` | A_VERIFIER | Deux photos du même médicament donnent un lot, une péremption ou une dose différents. |
 | `CONFIANCE_FAIBLE` | A_VERIFIER | Champ lu avec une confiance inférieure à 0,5. |
 | `UNITE_EN_TROP` | A_VERIFIER | Unité conforme, mais la ligne de la liste est déjà complète. |
@@ -132,6 +140,8 @@ statut d'origine).
   "lignes": [
     {"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "attendu": 2, "valide": 1, "a_la_main": 0, "en_trop": 0}
   ],
+  "boites": [{"nom": "Actisoufre", "dosage": "4 mg/50 mg par 10 ml", "lot": "PA170",
+              "peremption": "2027-05", "saisi_par": "Ingrid", "saisi_le": "2026-12-15T09:55:00+01:00"}],
   "empreintes": ["... empreintes SHA-256 des fichiers déjà utilisés (interface) ..."],
   "en_attente": [{"id": "3f2a...", "ligne": 0, "decision": "... la décision ci-dessus ..."}]
 }

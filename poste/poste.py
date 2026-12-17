@@ -198,17 +198,22 @@ class Poste:
         self.carte.fermer()
 
 
-def creer_controleur(prescription: dict, referentiel, moteur, seuils=None) -> Callable:
+def creer_controleur(prescription: dict, referentiel, moteur, seuils=None,
+                     boites: Callable[[], list] | None = None) -> Callable:  # fmt: skip
+    """`boites` donne les lots saisis d'après les boîtes (Preparation.boites)."""
     from ia_integration.verification import verifier
     from vision_ocr.pipeline import analyser
 
     verrou = threading.Lock()  # un seul calcul OCR à la fois
 
     def controler(images: list[Path]) -> dict:
+        # Avant la lecture, qui est longue : si la boîte change entre-temps, cette unité
+        # sort encore de l'ancienne.
+        saisies = boites() if boites else []
         with verrou:
             lecture = analyser(images, moteur, details=True)
         debut = time.perf_counter()
-        decision = verifier(lecture, prescription, referentiel, **(seuils or {}))
+        decision = verifier(lecture, prescription, referentiel, boites=saisies, **(seuils or {}))
         lecture["durees"]["verification"] = round(time.perf_counter() - debut, 2)
         return decision
 
@@ -257,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.simulation_carte and not a.port:
         p.error("donner --port, ou --simulation-carte")
 
-    from ia_integration.preparation import Preparation, nouvelle_preparation, texte_bilan
+    from ia_integration.preparation import Preparation, nouvelle_preparation, texte_bilan, texte_boites
     from ia_integration.referentiel import charger_referentiel
     from ia_integration.verification import charger_prescription
     from vision_ocr.ocr import MoteurIndisponible, creer_moteur
@@ -282,13 +287,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     poste = Poste(
-        carte, cameras, creer_controleur(prescription, referentiel, moteur, config.seuils(reglages)),
+        carte, cameras,
+        creer_controleur(prescription, referentiel, moteur, config.seuils(reglages),
+                         preparation.boites),
         prescription["patient_id"], a.journal, a.captures, a.delai_analyse, a.delai_pret,
         preparation=preparation, dossier_direct=a.direct,
     )  # fmt: skip
     print(f"Poste prêt (patient {prescription['patient_id']}). Ctrl+C pour arrêter.")
     if preparation.reprise:
         print("Reprise de la préparation en cours.\n" + texte_bilan(preparation.bilan()))
+    print(texte_boites(preparation))
     try:
         poste.tourner(a.cycles)
     except KeyboardInterrupt:

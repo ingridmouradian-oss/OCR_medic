@@ -24,6 +24,7 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Test de robustesse aux angles sur données ouvertes | Fait en petit (3 boîtes × 3 angles) ; à refaire sur de vraies photos |
 | Suivi d'une préparation : compteur par ligne, unité en trop, bilan, reprise | Fait |
 | Décision humaine sur les unités à vérifier (accepter, écarter), tracée | Fait |
+| Lot et péremption saisis d'après la boîte, pour les unités découpées | Fait, testé sans OCR réel ; **pas encore essayé sur la machine** |
 | Photos prises à la webcam depuis l'interface | Fait, testé avec une caméra simulée ; **pas encore avec la vraie webcam** |
 | Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
 | Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit et compilé, **pas essayé sur la carte** |
@@ -105,7 +106,7 @@ L'interface s'appelle **PharmaCheck**. Un **bac** contient les médicaments d'un
    poste de contrôle. « Ouvrir ce bac » affiche le détail.
 2. **Un bac** : à gauche, une carte par médicament de la liste (« 2/3 », en vert quand la
    ligne est complète). À droite, le dernier contrôle en grand, puis les onglets
-   « À vérifier », « Bilan » et « Historique ». « Changer de patient » revient aux bacs.
+   « À vérifier », « Boîtes », « Bilan » et « Historique ». « Changer de patient » revient aux bacs.
 
 L'interface relit le dernier contrôle écrit par le poste (`data/poste/direct.json`) et se
 met à jour toute seule. Lancer le poste à part, sur la même machine et depuis le même
@@ -173,7 +174,21 @@ journal (`ACCEPTE_A_LA_MAIN` ou `ECARTE_A_LA_MAIN`), avec la mention « décisio
 pas modifiée. Une unité NON_CONFORME, périmée ou en trop ne peut pas être acceptée. Tant
 qu'une unité attend, la préparation n'est pas complète.
 
-La commande `ia_integration.controle` contrôle une unité sans la compter.
+**Lot et péremption de la boîte.** Une unité découpée n'a souvent ni lot ni date. Avant de
+charger la machine, ouvrir l'onglet « Boîtes » et recopier, pour chaque médicament, le lot et la
+péremption de la boîte, avec son nom. L'interface, le poste et la machine s'en servent ainsi :
+- la boîte ne remplit que ce qui n'a **pas été lu** sur l'unité ; l'écran et le journal indiquent
+  alors « d'après la boîte », et par qui elle a été saisie ;
+- le nom et le dosage doivent toujours être lus sur l'unité, sinon la boîte n'est pas utilisée ;
+- si le lot ou la date lus contredisent la boîte, l'unité est A_VERIFIER (`BOITE_DIFFERENTE`) ;
+- une boîte périmée est refusée à la saisie ; une péremption proche donne toujours A_VERIFIER.
+
+**Limite :** le système ne peut pas voir qu'une unité sans lot vient d'une autre boîte. Ne charger
+qu'une boîte à la fois par médicament, et n'en changer que lorsque toutes les unités de
+l'ancienne sont contrôlées. Une nouvelle préparation efface les boîtes : avec l'option
+`--nouvelle-preparation`, les saisir après le démarrage du programme.
+
+La commande `ia_integration.controle` contrôle une unité sans la compter, et sans les boîtes.
 
 ### Poste de contrôle (carte, caméras, tri)
 
@@ -347,7 +362,7 @@ en priorité.
 pytest
 ```
 
-466 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+489 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -369,7 +384,7 @@ pytest
 | Statut | Quand |
 |---|---|
 | NON_CONFORME | Raison certaine : absent de la liste, autre dose lue clairement par l'OCR, périmé |
-| A_VERIFIER | Doute : non identifié, dose non retrouvée ou illisible, lot ou date illisible, péremption à moins de 3 mois, confiance faible, unité en trop, valeur lue seulement par l'IA de secours |
+| A_VERIFIER | Doute : non identifié, dose non retrouvée ou illisible, lot ou date ni lus ni saisis d'après la boîte, péremption à moins de 3 mois, confiance faible, unité différente de la boîte saisie, unité en trop, valeur lue seulement par l'IA de secours |
 | CONFORME | Aucune des raisons ci-dessus |
 
 La liste complète des codes de raison est dans [docs/format_json.md](docs/format_json.md).

@@ -187,3 +187,65 @@ def test_presentation_indeterminee():
 def test_prescription_invalide(prescription):
     with pytest.raises(ValueError):
         valider_prescription(prescription)
+
+
+# --- Lot et péremption saisis d'après la boîte -------------------------------
+
+BOITE = {"nom": "Valium", "dosage": "10 mg/2 ml", "lot": "PA 170", "peremption": "2028-05",
+         "saisi_par": "Ingrid", "saisi_le": "2026-12-15T09:00:00+01:00"}  # fmt: skip
+
+
+def avec_boite(lec, **champs):
+    return verifier(lec, PRESCRIPTION, REFERENTIEL, AUJOURDHUI, boites=[BOITE | champs])
+
+
+def test_unite_sans_lot_ni_date_conforme_avec_la_boite():
+    lue = lecture("VALIUM\n5 mg/mL", ["5 mg/ml"], lot=None, peremption=None)
+    assert decision(lue)["statut"] == A_VERIFIER
+    d = avec_boite(lue)
+    assert d["statut"] == CONFORME, d["raisons"]
+    assert (d["lecture"]["lot"], d["lecture"]["peremption"]) == ("PA 170", "2028-05")
+    assert d["lecture"]["sources"] == {"lot": "boite", "peremption": "boite"}
+    assert d["boite"]["saisi_par"] == "Ingrid" and d["source"] == "ocr"
+    assert lue["lot"] is None and "sources" not in lue  # la lecture d'origine est intacte
+
+
+def test_valeur_lue_prioritaire_et_identique():
+    d = avec_boite(lecture("VALIUM\n5 mg/mL", ["5 mg/ml"], lot="PA170", peremption=None))
+    assert d["statut"] == CONFORME
+    assert d["lecture"]["lot"] == "PA170" and d["lecture"]["sources"] == {"peremption": "boite"}
+
+
+@pytest.mark.parametrize("lus", [{"lot": "B999", "peremption": None},
+                                 {"lot": None, "peremption": "2029-01"}])  # fmt: skip
+def test_unite_d_une_autre_boite(lus):
+    d = avec_boite(lecture("VALIUM\n5 mg/mL", ["5 mg/ml"], **lus))
+    assert d["statut"] == A_VERIFIER and "BOITE_DIFFERENTE" in codes(d)
+    assert {c: d["lecture"][c] for c in lus} == lus  # rien n'est repris de la boîte
+
+
+def test_dates_de_la_boite_controlees():
+    lue = lecture("VALIUM\n5 mg/mL", ["5 mg/ml"], lot=None, peremption=None)
+    d = avec_boite(lue, peremption="2026-11")
+    assert d["statut"] == NON_CONFORME and codes(d) == ["PERIME"]
+    assert codes(avec_boite(lue, peremption="2027-01")) == ["PEREMPTION_PROCHE"]
+
+
+@pytest.mark.parametrize("texte, doses", [
+    ("VALIUM", []),  # dosage non lu
+    ("VALIUM\n50 mg", ["50 mg"]),  # autre dosage
+    ("LASILIX\n40 mg", ["40 mg"]),  # absent de la liste
+    ("DOLIPRANE\n1000 mg", ["1000 mg"]),  # autre ligne, sans boîte
+    ("QWXZ\n5 mg/mL", ["5 mg/ml"]),  # non identifié
+])  # fmt: skip
+def test_boite_inutilisee_si_l_unite_n_est_pas_sure(texte, doses):
+    d = avec_boite(lecture(texte, doses, lot=None, peremption=None))
+    assert d["statut"] != CONFORME and d["boite"] is None
+    assert d["lecture"]["lot"] is None and "LOT_ILLISIBLE" in codes(d)
+
+
+def test_photos_en_desaccord_jamais_tranchees_par_la_boite():
+    d = avec_boite(lecture("VALIUM\n5 mg/mL", ["5 mg/ml"], lot=None,
+                           desaccords=[{"champ": "lot", "valeurs": ["A1", "B2"]}]))  # fmt: skip
+    assert d["lecture"]["lot"] is None
+    assert {"DESACCORD_VUES", "LOT_ILLISIBLE"} <= set(codes(d))

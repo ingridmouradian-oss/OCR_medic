@@ -73,10 +73,13 @@ def lancer_machine(args, config: dict) -> int:
             return 1
         dossier = config["camera"]["dossier"]
         try:
+            from ia_integration.preparation import texte_boites
+
             from .controle import ControlePatient
 
             journal.info("chargement du moteur OCR...")
             controle = ControlePatient.ouvrir(args.patient, args.nouvelle_preparation)
+            journal.info("%s", texte_boites(controle.preparation))
         except Exception as e:  # liste illisible, EasyOCR absent, préparation incohérente
             journal.error("contrôle non disponible : %s", e)
             appareil.fermer()

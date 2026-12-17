@@ -8,6 +8,9 @@ la suite : une personne les accepte (A_VERIFIER seulement) ou les écarte plus
 tard, avec son nom et un motif. L'état est écrit en JSON après
 chaque unité, ce qui permet de reprendre après un redémarrage.
 
+Le lot et la péremption de chaque boîte peuvent être saisis avant de commencer : ils
+servent pour les unités découpées, où ils ne sont pas imprimés.
+
 Au moindre doute sur le compteur (état illisible, écriture impossible, quantité
 absente de la liste), l'unité n'est pas comptée et part à vérifier.
 """
@@ -73,6 +76,7 @@ class Preparation:
                 for l in prescription["medicaments"]
             ],
             "empreintes": [],
+            "boites": [],  # {"nom", "dosage", "lot", "peremption", "saisi_par", "saisi_le"}
             "en_attente": [],  # {"id", "ligne" (indice ou None), "decision"}
         }  # fmt: skip
         self._enregistree = self.chemin.exists()
@@ -87,11 +91,15 @@ class Preparation:
             etat = json.loads(self.chemin.read_text(encoding="utf-8"))
             lignes = etat["lignes"]
             etat.setdefault("en_attente", [])  # états d'avant la file d'attente
+            etat.setdefault("boites", [])
             for l in lignes:
                 l.setdefault("a_la_main", 0)
             valide = (
                 etat["version"] == VERSION
                 and isinstance(etat["empreintes"], list)
+                and all(_identite(b) in [_identite(l) for l in lignes]
+                        and b["lot"].strip() and b["saisi_par"] and b["saisi_le"]
+                        and fin_de_validite(b["peremption"]) for b in etat["boites"])
                 and all(a["id"] and a["decision"]["statut"] for a in etat["en_attente"])
                 and all(_entier_positif(l["valide"]) and _entier_positif(l["en_trop"])
                         and l["valide"] <= (l["attendu"] or 0) for l in lignes)
@@ -122,6 +130,43 @@ class Preparation:
             os.fsync(f.fileno())
         os.replace(provisoire, self.chemin)
         self.etat, self._enregistree = etat, True
+
+    # --- Boîtes -------------------------------------------------------------
+
+    def boites(self) -> list[dict]:
+        """Boîtes en cours, relues dans le fichier : la saisie se fait dans l'interface
+        pendant que le poste ou la machine tourne."""
+        return self._relire()["boites"]
+
+    def saisir_boite(self, ligne: int, lot: str, peremption: str, personne: str,
+                     aujourdhui: date | None = None) -> dict:  # fmt: skip
+        """Enregistre la boîte d'où sortent les unités d'une ligne (remplace l'ancienne)."""
+        lot, personne = lot.strip().upper(), personne.strip()
+        if not personne:
+            raise ErreurPreparation("Le nom de la personne est obligatoire")
+        if not any(c.isalnum() for c in lot):
+            raise ErreurPreparation("Le numéro de lot est obligatoire")
+        lue = normaliser_date(peremption)
+        fin = fin_de_validite(lue)
+        if fin is None:
+            raise ErreurPreparation(f"Date de péremption non comprise : {peremption!r}")
+        if fin < (aujourdhui or date.today()):
+            raise ErreurPreparation(f"Boîte périmée depuis le {fin:%d/%m/%Y} : ne pas l'utiliser")
+        etat = self._relire()
+        nom, dosage = _identite(etat["lignes"][ligne])
+        boite = {"nom": nom, "dosage": dosage, "lot": lot, "peremption": lue,
+                 "saisi_par": personne, "saisi_le": _maintenant()}  # fmt: skip
+        self._remplacer_boite(etat, boite, [boite])
+        return boite
+
+    def effacer_boite(self, ligne: int) -> None:
+        etat = self._relire()
+        self._remplacer_boite(etat, etat["lignes"][ligne], [])
+
+    def _remplacer_boite(self, etat: dict, cible: dict, nouvelles: list[dict]) -> None:
+        self._avant = None
+        etat["boites"] = [b for b in etat["boites"] if _identite(b) != _identite(cible)] + nouvelles
+        self._ecrire(etat)
 
     # --- Compteur -----------------------------------------------------------
 
@@ -212,16 +257,20 @@ class Preparation:
             raise ErreurPreparation(f"{cible['nom']} est déjà complet : unité en trop")
 
         lecture = dict(decision.get("lecture") or {})
-        saisie = []
+        saisie, sources = [], dict(lecture.get("sources") or {})
         if lot is not None and lot.strip() != (lecture.get("lot") or ""):
             lecture["lot"] = lot.strip().upper() or None
+            sources["lot"] = "saisie"
             saisie.append(f"lot saisi : {lecture['lot'] or 'aucun'}")
         if peremption is not None and peremption.strip() != (lecture.get("peremption") or ""):
             lue = normaliser_date(peremption)
             if peremption.strip() and fin_de_validite(lue) is None:
                 raise ErreurPreparation(f"Date de péremption non comprise : {peremption!r}")
             lecture["peremption"] = lue
+            sources["peremption"] = "saisie"
             saisie.append(f"péremption saisie : {lue or 'aucune'}")
+        if saisie:
+            lecture["sources"] = sources
         fin = fin_de_validite(lecture.get("peremption"))
         if fin and fin < (aujourdhui or date.today()):
             raise ErreurPreparation(f"Périmé depuis le {fin:%d/%m/%Y} : unité à écarter")
@@ -353,3 +402,14 @@ def texte_bilan(bilan: dict) -> str:
     if bilan["en_attente"]:
         textes.append(f"  à vérifier {bilan['en_attente']} unité(s) en attente d'une décision")
     return "\n".join(textes)
+
+
+def texte_boites(preparation: Preparation) -> str:
+    """Rappel au démarrage : médicaments dont la boîte n'a pas été saisie."""
+    saisies = {_identite(b) for b in preparation.etat["boites"]}
+    absentes = dict.fromkeys(f"{l['nom']} {l['dosage'] or ''}".strip()
+                             for l in preparation.etat["lignes"] if _identite(l) not in saisies)  # fmt: skip
+    if not absentes:
+        return "Boîtes : lot et péremption saisis pour toute la liste"
+    return (f"Boîtes non saisies (PharmaCheck, onglet « Boîtes ») : {', '.join(absentes)}. "
+            "Une unité sans lot ni date imprimés sera à vérifier.")  # fmt: skip

@@ -6,6 +6,7 @@ que git ignore. Ne pas le versionner ni le partager.
 
 import csv
 import json
+import re
 from pathlib import Path
 
 from .referentiel import RACINE
@@ -26,6 +27,23 @@ def _cellule(valeur) -> str:
     if texte[:1] in ("=", "+", "-", "@"):
         texte = "'" + texte
     return texte
+
+
+def _source(decision: dict) -> str | None:
+    """« ocr », suivi de ce qui vient de la boîte : le lot n'a alors PAS été lu sur l'unité."""
+    sources = (decision.get("lecture") or {}).get("sources") or {}
+    champs = [c for c in ("lot", "peremption") if sources.get(c) == "boite"]
+    boite = decision.get("boite")
+    if not champs or not boite:
+        return decision.get("source")
+    return (f"{decision.get('source')} ; d'après la boîte : {', '.join(champs)} "
+            f"(saisie par {boite['saisi_par']} le {boite['saisi_le']})")  # fmt: skip
+
+
+def champs_de_la_boite(source: str | None) -> set[str]:
+    """Champs d'une ligne du journal qui viennent de la boîte."""
+    m = re.search(r"; d'après la boîte : ([a-z, ]+) \(", source or "")
+    return set(m[1].split(", ")) if m else set()
 
 
 def ligne_journal(decision: dict) -> dict:
@@ -50,7 +68,7 @@ def ligne_journal(decision: dict) -> dict:
         ),
         "score_identification": medicament.get("score"),
         "ligne_prescription": json.dumps(ligne, ensure_ascii=False) if ligne else "",
-        "source": decision.get("source"),
+        "source": _source(decision),
         "moteur": lecture.get("moteur"),
         "images": ";".join(lecture.get("images") or []),
     }
