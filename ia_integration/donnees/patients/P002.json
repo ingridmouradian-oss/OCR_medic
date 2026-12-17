@@ -1,0 +1,7 @@
+{
+  "patient_id": "P002",
+  "medicaments": [
+    {"nom": "Doliprane", "dosage": "500 mg", "quantite": 2},
+    {"nom": "Lasilix", "dosage": "40 mg", "quantite": 1}
+  ]
+}

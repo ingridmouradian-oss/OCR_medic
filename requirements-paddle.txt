@@ -1,0 +1,3 @@
+# Moteur optionnel, à installer en plus de requirements.txt
+paddlepaddle>=3.0
+paddleocr>=3.0

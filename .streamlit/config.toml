@@ -1,0 +1,12 @@
+# Thème PharmaCheck. Les mêmes couleurs sont dans ia_integration/theme.py
+# (un test vérifie qu'elles concordent).
+[theme]
+base = "light"
+primaryColor = "#FF7F6B"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#FFF3F0"
+textColor = "#2E2E2E"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"
