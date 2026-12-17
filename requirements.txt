@@ -13,6 +13,7 @@ pytest>=7.0
 streamlit>=1.65
 anthropic>=2.21  # IA de secours, optionnelle (version testée)
 pyserial>=3.5  # poste de contrôle : liaison série avec la carte Arduino
+PyYAML>=6.0  # réglages de la machine de tri (machine/config.yaml)
 
 # Tesseract demande aussi le programme système :
 #   sudo apt install tesseract-ocr tesseract-ocr-fra

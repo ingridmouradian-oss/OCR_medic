@@ -33,7 +33,7 @@
 
   Bibliothèque : Dynamixel2Arduino. Carte : "Arduino Mega or Mega 2560".
 
-  Programme non compilé ni essayé sur la carte : à vérifier par le pôle optique.
+  Programme compilé, mais pas essayé sur la carte : à vérifier par le pôle optique.
 */
 
 #include <Dynamixel2Arduino.h>

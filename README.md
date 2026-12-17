@@ -26,7 +26,11 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Décision humaine sur les unités à vérifier (accepter, écarter), tracée | Fait |
 | Photos prises à la webcam depuis l'interface | Fait, testé avec une caméra simulée ; **pas encore avec la vraie webcam** |
 | Poste de contrôle (`poste`) : carte série, caméras, boucle de tri | Fait, testé en simulation ; **pas encore essayé avec la carte et les caméras** |
-| Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit, **ni compilé ni essayé sur la carte** |
+| Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield (`optique/poste_mega`) | Écrit et compilé, **pas essayé sur la carte** |
+| Machine de tri (`machine`) : machine à états, erreurs, simulation | Fait, testé en simulation ; **pas encore avec les moteurs** |
+| Programme Arduino du convoyeur (`optique/convoyeur_mega`) | Écrit et compilé, **pas essayé sur la carte** |
+| Caméra OAK-D Lite (`machine/camera_oak.py`) | Écrit, **jamais essayé avec la caméra** |
+| Choix de la caméra de la machine | iPhone avec Iriun, en USB : image nette, nom et dosage lus sur une première plaquette ; **machine complète pas encore essayée** ([détails](docs/camera_oak.md)) |
 | Réglage de la webcam (résolution, mise au point, exposition) | En cours : exposition trouvée, **netteté insuffisante pour lire** |
 | Pôles `optique`, `mecanique` (montage) | À faire |
 
@@ -259,6 +263,41 @@ le DYNAMIXEL Shield :
 - **À adapter en tête du fichier :** Dynamixel 1 (tapis lent), 2 (tapis rapide) et 3
   (bascule), barrière sur la broche 3 (la 2 est prise par le shield), angles.
 
+### Machine de tri (convoyeur et OAK-D Lite)
+
+Cycle : tapis en marche, objet passé devant le capteur, porte fermée et tapis arrêté, photo, lecture et
+vérification, plaque inclinée à gauche ou à droite, retour à plat, reprise. C'est un
+programme séparé du poste décrit plus haut, avec la même lecture et le même suivi.
+
+- **À gauche :** CONFORME et **A_VERIFIER**. PharmaCheck liste les unités à vérifier ; le
+  bac ne doit pas sortir tant qu'il en reste.
+- **À droite :** NON_CONFORME.
+
+```bash
+python -m machine --simulation                     # sans matériel, instantané
+python -m machine --simulation --scenario tous     # 15 scénarios : pannes et reprises
+python -m machine --simulation --temps-reel        # à la vitesse réelle
+```
+
+Sur le PC relié au matériel (`pip install -r requirements.txt -r requirements-machine.txt`) :
+
+```powershell
+python -m machine.camera_oak --distance            # netteté en direct, pour régler la hauteur
+python -m machine.camera_oak                       # une photo
+python -m machine --port COM5 --camera simulee     # moteurs seuls
+python -m machine --port COM5 --patient ia_integration/donnees/patients/P003.json
+python -m machine --port COM5 --camera webcam --patient ia_integration/donnees/patients/P003.json
+```
+
+Pendant la marche, taper puis Entrée : `r` reprendre (plaque vidée), `u` arrêt d'urgence, `q` quitter.
+Tous les délais, angles et vitesses sont dans [machine/config.yaml](machine/config.yaml) ;
+`--config autre.yaml` n'en remplace que quelques-uns. Le journal va dans
+`data/machine/journal.log`.
+
+- [docs/protocole_convoyeur.md](docs/protocole_convoyeur.md) : états, messages, erreurs,
+  câblage, capteur, mise en route.
+- [docs/camera_oak.md](docs/camera_oak.md) : choix de la caméra, réglages et déclenchement.
+
 ### Lire seulement le texte (`vision_ocr`)
 
 ```bash
@@ -308,7 +347,7 @@ en priorité.
 pytest
 ```
 
-388 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+466 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise
@@ -416,6 +455,31 @@ Corrections :
 
 Il faut de meilleures photos de plaquettes : éclairage rasant (pôle optique) et
 plusieurs vues fusionnées.
+
+### Encre isolée sur l'aluminium gaufré
+
+Le 17/12/2026, une photo nette prise avec un iPhone restait illisible pour EasyOCR :
+« Cacrcithrosgcine » au lieu de « Clarithromycine ». La cause était le relief en losanges,
+pas la caméra.
+
+**Correction :** l'encre est bien plus sombre que les losanges. `isoler_encre` garde l'encre
+et blanchit le reste. Ce traitement ne s'applique qu'aux plaquettes (objet peu allongé, avec
+du relief sur toute sa surface), car il fait perdre le lot et la date de l'Actisoufre.
+
+`data/verite_images.csv`, 6 médicaments, base publique complète, date du 15/12/2026 :
+
+| Réglage | Nom | Dosage | Lot | Péremption | Statut | Valeurs fausses | Temps moyen |
+|---|---|---|---|---|---|---|---|
+| Avant (15/12) | 2/6 | 2/6 | 5/6 | 5/6 | 5/6 | **0** | 35,9 s |
+| Encre isolée partout | 6/6 | 4/6 | 4/6 | 4/6 | 5/6 | **0** | 34,1 s |
+| **Encre isolée sur l'aluminium (par défaut)** | 5/6 | 4/6 | 5/6 | 5/6 | **6/6** | **0** | 22,6 s |
+
+- **Erreur corrigée :** la Rosuvastatine 10 mg était lue « 80 mg ».
+- **Prudence :** le réglage a été choisi sur ces mêmes photos. Il faut le confirmer sur
+  d'autres plaquettes. Les temps varient aussi d'un lancement à l'autre.
+- **Photo de l'iPhone (Clarithromycine 500 mg) :** nom et dosage lus, en 9 s. Statut
+  A_VERIFIER : ni lot ni date sur cette face, et deux présentations possibles.
+- Comparer les réglages : `python -m ia_integration.evaluer data/verite_images.csv --encre non`.
 
 ### Lots et dates mal étiquetés
 
@@ -554,6 +618,13 @@ synthétiques.
   pour le lot et la péremption.
 - **Une valeur peut être tronquée** si le début ou la fin d'un texte n'apparaît sur
   aucune vue (`250 mg` lu `50 mg`).
+- **La machine de tri ne photographie qu'une face.** Un lot ou une date imprimés de
+  l'autre côté ne sont pas lus.
+- **Deux objets trop rapprochés sur le convoyeur compteraient pour un seul** : le capteur
+  doit rester libre 0,15 s entre les deux (`carte.capteur_libre_ms`).
+- **Un objet que le capteur infrarouge ne voit pas n'est pas contrôlé**, et peut tomber avec
+  le suivant. À craindre avec les ampoules et plastiques transparents.
+- **La machine ne sait pas si l'objet est bien tombé de la plaque** après le basculement.
 - **EasyOCR est lent sans carte graphique** : de 20 à 35 s par médicament en moyenne
   selon les lancements, jusqu'à 60 s pour une plaquette.
 
@@ -589,12 +660,24 @@ poste/                      Poste de contrôle : boucle carte -> caméras -> dé
   direct.py                 Dernier contrôle, relu par l'interface
   poste.py                  Boucle de tri et commande python -m poste
   tester_camera.py          Liste les webcams, capture de test, réglages
+machine/                    Machine de tri : convoyeur et OAK-D Lite
+  config.yaml               Tous les réglages (délais, angles, caméra)
+  etats.py                  Machine à états
+  materiel.py               Interfaces moteurs, capteur et caméra ; liaison série
+  camera_oak.py             OAK-D Lite : réglages et photo
+  camera_webcam.py          Webcam, ou téléphone vu comme une webcam
+  image.py                  Immobilité, qualité et enregistrement des photos
+  controle.py               Lecture, vérification et suivi de chaque unité
+  simulation.py             Carte, caméra et analyse simulées, scénarios de panne
 optique/                    Pôle optique
+  convoyeur_mega/           Programme Arduino du convoyeur
   poste_mega/               Programme d'exemple pour Arduino Mega + DYNAMIXEL Shield
 mecanique/                  Pôle mécanique (à venir)
 data/                       Photos, journal, lectures : ignorés par git sauf data/exemples/
   ouvert/                   Données ouvertes téléchargées (Italian OTC medicines)
 docs/format_json.md         Format des JSON échangés entre les pôles
-docs/protocole_serie.md     Protocole série entre la carte et le PC
+docs/protocole_serie.md     Protocole série entre la carte et le poste
+docs/protocole_convoyeur.md États, messages et erreurs de la machine de tri
+docs/camera_oak.md          Choix de la caméra, réglages de l'OAK-D Lite, déclenchement
 tests/                      Tests automatiques
 ```

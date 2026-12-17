@@ -1,0 +1,7 @@
+# Machine de tri (python -m machine), en plus de requirements.txt, sur le PC relié à la
+# caméra et à la carte. Suffit seul pour python -m machine.camera_oak.
+numpy>=1.24
+opencv-python-headless>=4.8
+PyYAML>=6.0
+pyserial>=3.5
+depthai>=3.13  # caméra OAK-D Lite

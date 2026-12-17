@@ -1,0 +1,90 @@
+# Réglages de la machine de tri. Seules les broches et les numéros des moteurs sont
+# dans le programme Arduino : le reste est ici, et envoyé à la carte au démarrage.
+# Les angles, vitesses et délais sont des valeurs de départ, À RÉGLER SUR LA MACHINE.
+
+# --- Déroulement du cycle (PC), en secondes -----------------------------------
+cycle:
+  stabilisation_s: 0.4        # entre l'arrêt confirmé du tapis et la photo
+  essais_photo: 3             # nombre total d'essais avant l'erreur PHOTO_IMPOSSIBLE
+  pause_entre_photos_s: 0.3
+  essais_retour_m1: 2         # nombre total d'essais avant l'erreur M1_PAS_REVENU
+  chute_s: 1.0                # plaque inclinée, le temps que l'objet glisse
+
+# --- Côté de la plaque (M1) selon la décision ------------------------------------
+# À vérifier va avec les conformes : le pharmacien retrouve la liste des unités à
+# contrôler dans PharmaCheck. Le bac n'est complet qu'une fois cette liste vide.
+tri:
+  CONFORME: gauche
+  A_VERIFIER: gauche
+  NON_CONFORME: droite
+
+# --- Délais au-delà desquels on s'arrête en erreur (PC), en secondes ----------
+delais:
+  connexion_s: 10
+  rearmement_s: 8             # la carte peut redémarrer les moteurs
+  action_s: 6                 # porte, tapis, M1 ; doit dépasser carte.mouvement_max_ms
+  photo_s: 10                 # une photo ; doit dépasser camera.attente_stable_s
+  analyse_s: 90               # au-delà, l'unité est « à vérifier »
+  sans_objet_s: 60            # aucun objet vu, tapis en marche (0 = pas de limite)
+  passage_objet_s: 8          # capteur occupé sans cesse, tapis en marche
+  carte_muette_s: 2
+
+# --- Liaison série -------------------------------------------------------------
+serie:
+  vitesse: 115200
+  ping_s: 0.4                 # signe de vie envoyé à la carte
+
+# --- Réglages envoyés à la carte (messages CONFIG) ------------------------------
+carte:
+  tapis_rpm: 20               # changer le signe pour inverser le sens
+  porte_ouverte_deg: 90       # positions entre 0 et 360 degrés
+  porte_fermee_deg: 180
+  m1_origine_deg: 180         # plaque à plat, position de référence
+  m1_gauche_deg: 150
+  m1_droite_deg: 210
+  tolerance_deg: 3            # écart admis pour dire « arrivé »
+  profil_vitesse: 60          # unité XL330 : 0,229 tr/min (60 = 13,7 tr/min)
+  profil_acceleration: 10     # unité XL330 : 214,6 tr/min²
+  mouvement_max_ms: 4000      # au-delà, la carte abandonne le mouvement
+  capteur_detection_ms: 30    # anti-rebond à l'arrivée d'un objet
+  # L'objet est passé quand le capteur reste libre ce temps-là : le tapis s'arrête alors.
+  # Trop court, un objet ajouré compte deux fois. Trop long, deux objets rapprochés
+  # comptent pour un seul, et le tapis s'arrête plus tard.
+  capteur_libre_ms: 150
+  avance_apres_passage_ms: 0  # tapis en plus, si l'objet n'est pas encore sur la plaque
+  chien_de_garde_ms: 1500     # la carte arrête tout si le PC se tait ce temps-là
+
+# --- Webcam (--camera webcam) : HD, ou téléphone vu comme une webcam ----------------
+webcam:
+  indice: 0                   # python -m poste.tester_camera --lister
+  largeur: 1920
+  hauteur: 1080
+  exposition: null            # null = automatique ; sous Windows, -5 = 1/32 s
+
+# --- Caméra OAK-D Lite -----------------------------------------------------------
+camera:
+  # Exposition : multiples de 10 ms, sinon un éclairage secteur (100 Hz) raye l'image.
+  exposition_us: 20000
+  iso: 100                    # 100 à 1600 ; monter seulement si l'image est sombre
+  # null = version à mise au point fixe (la nôtre) : c'est la distance qui se règle.
+  # Version autofocus : 0 à 255, donné par python -m machine.camera_oak --mise-au-point
+  mise_au_point: null
+  balance_blancs_k: 4000      # 1000 à 12000 ; null = automatique
+  nettete: 1                  # 0 à 4 ; trop haut, les lettres ont un halo
+  debruitage: 1               # 0 à 4 ; trop haut, les petits caractères s'effacent
+  images_par_s: 10
+  largeur: 4208
+  hauteur: 3120
+  # Confirmation d'immobilité sur un petit flux 320 x 240
+  images_stables: 3           # images immobiles de suite avant la photo
+  seuil_pixel: 12             # écart de gris à partir duquel un pixel a bougé
+  part_mobile_max: 0.002      # part de pixels mobiles encore jugée immobile
+  attente_stable_s: 3
+  # Contrôle de la photo (échec = nouvel essai). Ces réglages, l'immobilité et le dossier
+  # servent aussi à la webcam.
+  nettete_min: 20             # variance du laplacien ; À RÉGLER avec de vraies photos
+  luminosite_min: 40          # moyenne de gris, 0 à 255
+  luminosite_max: 225
+  dossier: data/machine/photos
+
+journal: data/machine/journal.log

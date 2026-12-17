@@ -54,7 +54,7 @@ LIGNES_HISTORIQUE = 200
 # Statut -> titre affiché, ton (voir theme.TONS), consigne
 STATUTS = {
     CONFORME: ("CONFORME", "ok", "Unité validée et comptée"),
-    A_VERIFIER: ("À VÉRIFIER", "doute", "À mettre de côté"),
+    A_VERIFIER: ("À VÉRIFIER", "doute", "À contrôler par le pharmacien"),
     NON_CONFORME: ("NON CONFORME", "refus", "Ne pas utiliser"),
     ACCEPTE_MAIN: ("Validé manuellement", "ok", ""),
     ECARTE_MAIN: ("Rejeté", "neutre", ""),
