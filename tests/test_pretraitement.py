@@ -6,6 +6,8 @@ from vision_ocr.generer_exemples import plaquette
 from vision_ocr.pretraitement import (
     agrandir,
     charger,
+    est_gaufree,
+    isoler_encre,
     pretraiter,
     recadrer,
     reduire_reflets,
@@ -84,3 +86,33 @@ def test_fichiers_invalides(tmp_path):
     faux.write_text("pas une image")
     with pytest.raises(ValueError):
         charger(faux)
+
+
+def _aluminium(h=500, l=800):
+    """Fond gris à losanges, avec un texte à l'encre bleu nuit."""
+    y, x = np.mgrid[0:h, 0:l]
+    losanges = ((x + y) % 28 < 6) | ((x - y) % 28 < 6)
+    image = np.full((h, l, 3), 185, np.uint8)
+    image[losanges] = 130
+    cv2.putText(image, "500 mg", (150, 280), cv2.FONT_HERSHEY_SIMPLEX, 4, (110, 10, 5), 14)
+    return image
+
+
+def test_encre_isolee_du_relief():
+    image = _aluminium()
+    encre, fond = image[..., 2] == 5, image[..., 2] >= 130
+    sortie = isoler_encre(image)[..., 2]
+    assert sortie[fond].min() > 240  # les losanges ont disparu
+    assert sortie[encre].max() < 30
+
+
+def test_sans_encre_image_inchangee():
+    unie = np.full((200, 300, 3), 180, np.uint8)
+    assert isoler_encre(unie) is unie
+
+
+def test_aluminium_gaufre_reconnu():
+    image = _aluminium()
+    assert est_gaufree(image)
+    assert not est_gaufree(image[:200])  # allongée comme une ampoule
+    assert not est_gaufree(plaquette("ZENTAROL", "500 mg", "LOT A1", "EXP 05/2027"))

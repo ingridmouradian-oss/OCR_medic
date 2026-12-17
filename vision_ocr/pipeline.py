@@ -130,6 +130,7 @@ def analyser(
     dossier_debug: Path | None = None,
     contraste: bool = False,
     details: bool = False,
+    encre: bool | None = None,
 ) -> dict:
     """`details` ajoute, pour l'affichage seulement, les zones de texte de chaque
     photo (`zones`) et le temps passé par étape en secondes (`durees`)."""
@@ -137,7 +138,7 @@ def analyser(
     zones, durees = [], {"pretraitement": 0.0, "ocr": 0.0, "extraction": 0.0}
     for i, chemin in enumerate(chemins, 1):
         debut = time.perf_counter()
-        image, matrice = pretraiter_avec_matrice(charger(chemin), binarisation, contraste)
+        image, matrice = pretraiter_avec_matrice(charger(chemin), binarisation, contraste, encre)
         milieu = time.perf_counter()
         # Les vues d'un même objet ont souvent la même orientation.
         lectures, quart = _lire_orientee(moteur, image, quart)

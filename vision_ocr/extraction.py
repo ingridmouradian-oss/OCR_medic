@@ -259,13 +259,16 @@ def extraire_lot(texte: str, confiances: list[float]):
 
 # Pas de correction O -> 0 ici : « 4.00mg » lu « 4Oomg » donnerait 400 mg.
 _NOMBRE = r"(?:\d{1,3} 000|\d+(?:[.,]\d+)?)"
-_UNITE = r"(?:m[gq]|[µμu]g|mcg|g|ml|U\.?I\.?|mmol|%)"
+_UNITE = r"(?:m[gq8]|[µμu]g|mcg|g|ml|U\.?I\.?|mmol|%)"
 _DOSAGE = re.compile(
     rf"(?<![A-Za-z0-9?.,/])(?<![0-9][.,])(?P<n1>{_NOMBRE})\s?(?P<u1>{_UNITE})"
     rf"(?:\s?/\s?(?P<n2>{_NOMBRE})?\s?(?P<u2>{_UNITE}))?(?![A-Za-z0-9?])",
     re.I,
 )
-_UNITES = {"mq": "mg", "ug": "µg", "μg": "µg", "mcg": "µg", "ui": "UI", "u.i.": "UI"}
+_UNITES = {
+    "mq": "mg", "m8": "mg",  # g mal lu
+    "ug": "µg", "μg": "µg", "mcg": "µg", "ui": "UI", "u.i.": "UI",
+}  # fmt: skip
 
 
 def _nombre(texte: str) -> str | None:

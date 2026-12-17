@@ -126,6 +126,7 @@ def test_lot(texte, attendu):
         ("10 mg / 2 ml", "10 mg/2 ml"),
         ("1 g/125 mg", "1 g/125 mg"),
         ("500 mq", "500 mg"),
+        ("500 m8", "500 mg"),
         ("4.00mg", "4 mg"),
         ("0,50 ml", "0,5 ml"),
         ("4Oomg", None),  # « 4.00 » mal lu : surtout pas 400 mg

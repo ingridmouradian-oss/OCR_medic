@@ -69,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--referentiel", type=Path)
     p.add_argument("--date", type=date.fromisoformat, default=date.today(),
                    help="date du contrôle (AAAA-MM-JJ), pour des résultats reproductibles")  # fmt: skip
+    p.add_argument("--encre", choices=["auto", "oui", "non"], default="auto",
+                   help="isoler l'encre avant l'OCR (auto : aluminium gaufré seulement)")
     a = p.parse_args(argv)
 
     try:
@@ -97,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
                 moteur = moteur or creer_moteur(a.moteur)
                 images = [base / i.strip() for i in ligne["image"].split(";")]
                 debut = time.perf_counter()
-                lecture = analyser(images, moteur)
+                lecture = analyser(images, moteur, encre={"auto": None, "oui": True, "non": False}[a.encre])
                 durees.append(time.perf_counter() - debut)
                 print(f"{ligne['image']} : lu en {durees[-1]:.1f} s", flush=True)
             prescription = charger_prescription(base / ligne["patient"])

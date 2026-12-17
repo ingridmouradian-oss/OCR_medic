@@ -1,7 +1,7 @@
 """Prétraitement d'une photo avant l'OCR.
 
 Ordre : recadrage et redressement, agrandissement, reflets, contraste (CLAHE, optionnel),
-puis binarisation si demandée. Les images sont au format BGR d'OpenCV.
+encre isolée sur les plaquettes en aluminium gaufré, puis binarisation si demandée. Les images sont au format BGR d'OpenCV.
 """
 
 from pathlib import Path
@@ -148,6 +148,42 @@ def ameliorer_contraste(image: np.ndarray, limite: float = 2.0) -> np.ndarray:
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
+def est_gaufree(image: np.ndarray) -> bool:
+    """Plaquette en aluminium gaufré ? `image` : objet déjà recadré et agrandi.
+
+    Peu allongée (une ampoule l'est), et du relief sur plus de la moitié de sa
+    surface (du texte seul en couvre moins). Mesuré sur 10 photos : plaquettes,
+    allongement 1,1 à 1,9 et relief 7 à 18 ; ampoules, 2,3 à 5 et 2 à 6.
+    """
+    h, l = image.shape[:2]
+    if max(h, l) > 2.8 * min(h, l):
+        return False
+    centre = image[h // 6 : h - h // 6, l // 8 : l - l // 8]
+    gris = cv2.cvtColor(centre, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return float(np.median(np.abs(gris - cv2.GaussianBlur(gris, (0, 0), 6)))) > 4.5
+
+
+def isoler_encre(image: np.ndarray, seuil: float = 0.6) -> np.ndarray:
+    """Garde l'encre sombre et blanchit le reste, en niveaux de gris.
+
+    Sur l'aluminium gaufré, les losanges assombrissent un peu le fond, l'encre
+    beaucoup plus : tout ce qui dépasse `seuil` fois la clarté du fond voisin
+    devient blanc. Le canal rouge rend aussi l'encre bleue presque noire et le
+    bandeau rouge clair.
+    """
+    rouge = image[..., 2].astype(np.float32)
+    h, l = rouge.shape
+    petite = cv2.resize(rouge, (max(1, l // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
+    fond = cv2.morphologyEx(petite, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    fond = cv2.resize(cv2.blur(fond, (25, 25)), (l, h))
+    part = rouge / np.maximum(fond, 1)
+    encre = float(np.percentile(part, 1))
+    if encre >= seuil:  # rien de nettement plus sombre que le fond
+        return image
+    part = np.clip((part - encre) / (seuil - encre), 0, 1) * 255
+    return cv2.cvtColor(part.astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
 def binariser(image: np.ndarray) -> np.ndarray:
     """Noir et blanc par seuil local. À mesurer avant usage : peut dégrader l'OCR."""
     gris = cv2.medianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 3)
@@ -159,18 +195,19 @@ def binariser(image: np.ndarray) -> np.ndarray:
 
 
 def pretraiter(
-    image: np.ndarray, binarisation: bool = False, contraste: bool = False
+    image: np.ndarray, binarisation: bool = False, contraste: bool = False, encre: bool | None = None
 ) -> np.ndarray:
     """Recadre, agrandit, réduit les reflets ; CLAHE seulement si `contraste`.
 
     Le CLAHE est désactivé par défaut : il accentue aussi les textures, et rend
     illisible le texte imprimé sur l'aluminium gaufré des plaquettes.
+    `encre` : isoler l'encre ; None = seulement sur l'aluminium gaufré.
     """
-    return pretraiter_avec_matrice(image, binarisation, contraste)[0]
+    return pretraiter_avec_matrice(image, binarisation, contraste, encre)[0]
 
 
 def pretraiter_avec_matrice(
-    image: np.ndarray, binarisation: bool = False, contraste: bool = False
+    image: np.ndarray, binarisation: bool = False, contraste: bool = False, encre: bool | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
     """Comme `pretraiter`, avec la matrice 2x3 photo -> image traitée. Elle sert à
     replacer sur la photo les zones de texte trouvées par l'OCR."""
@@ -181,4 +218,6 @@ def pretraiter_avec_matrice(
     image = reduire_reflets(grande)
     if contraste:
         image = ameliorer_contraste(image)
+    if est_gaufree(image) if encre is None else encre:
+        image = isoler_encre(image)
     return (binariser(image) if binarisation else image), matrice * facteurs
