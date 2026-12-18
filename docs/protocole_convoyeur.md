@@ -138,7 +138,7 @@ faire de l'objet en cours :
 | 18 (TX1), 19 (RX1), GND | Adaptateur USB-série **5 V** vers le PC |
 
 Le câble USB de la Mega ne peut pas servir à cette liaison : il partage son port série
-avec les moteurs. Moteurs : ID 1 = plaque (M1), 2 = tapis (M2), 3 = porte (M3).
+avec les moteurs. Moteurs : ID 1 = plaque (M1), 2 = porte, 3 = les deux tapis (un seul moteur).
 
 **Le bouton passe par le programme de la carte.** Il ne remplace pas une coupure
 physique du 5 V des moteurs.

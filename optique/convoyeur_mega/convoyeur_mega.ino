@@ -38,8 +38,8 @@ using namespace ControlTableItem;
 #define PC Serial1
 
 const uint8_t ID_M1 = 1;      // plaque de tri, mode position
-const uint8_t ID_TAPIS = 2;   // les 2 tapis, mode vitesse
-const uint8_t ID_PORTE = 3;   // porte, mode position
+const uint8_t ID_PORTE = 2;   // porte, mode position
+const uint8_t ID_TAPIS = 3;   // les 2 tapis (un seul moteur), mode vitesse
 const uint8_t MOTEURS[] = {ID_M1, ID_TAPIS, ID_PORTE};
 
 const uint8_t PIN_CAPTEUR = 3;
