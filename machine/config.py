@@ -5,12 +5,12 @@ from pathlib import Path
 import yaml
 
 CHEMIN = Path(__file__).with_name("config.yaml")
+VIDAGE_WEBCAM_S = 0.5  # temps passé à jeter les images en mémoire
 PEUT_ETRE_VIDE = {("camera", "mise_au_point"), ("camera", "balance_blancs_k"),
                   ("webcam", "exposition")}
 ENTIERS = {
     ("cycle", "essais_photo"),
     ("cycle", "essais_retour_m1"),
-    ("webcam", "indice"),
     ("webcam", "largeur"),
     ("webcam", "hauteur"),
     ("serie", "vitesse"),
@@ -54,7 +54,7 @@ def verifier(config: dict) -> None:
         if not isinstance(valeurs, dict) or section == "tri":
             continue
         for cle, v in valeurs.items():
-            if (section, cle) == ("camera", "dossier"):
+            if (section, cle) in (("camera", "dossier"), ("webcam", "indices")):
                 continue
             if v is None and (section, cle) in PEUT_ETRE_VIDE:
                 continue
@@ -81,8 +81,15 @@ def verifier(config: dict) -> None:
            "carte.chien_de_garde_ms doit dépasser deux fois serie.ping_s")
     exiger(delais["carte_muette_s"] > 2 * config["serie"]["ping_s"],
            "delais.carte_muette_s doit dépasser deux fois serie.ping_s")
-    exiger(delais["photo_s"] > cam["attente_stable_s"],
-           "delais.photo_s doit dépasser camera.attente_stable_s")
+    indices = config["webcam"]["indices"]
+    exiger(isinstance(indices, list) and indices
+           and all(type(i) is int and i >= 0 for i in indices),
+           "webcam.indices : liste de numéros de caméra, par exemple [1, 2]")
+    exiger(len(set(indices)) == len(indices), "webcam.indices : deux fois la même caméra")
+    # Les webcams photographient l'une après l'autre.
+    exiger(delais["photo_s"] > len(indices) * (cam["attente_stable_s"] + VIDAGE_WEBCAM_S),
+           "delais.photo_s doit dépasser le temps de toutes les photos "
+           f"(nombre de caméras x (camera.attente_stable_s + {VIDAGE_WEBCAM_S:g} s))")
     for cle in ("porte_ouverte_deg", "porte_fermee_deg", "m1_origine_deg",
                 "m1_gauche_deg", "m1_droite_deg"):
         exiger(0 <= carte[cle] <= 360, f"carte.{cle} : entre 0 et 360")

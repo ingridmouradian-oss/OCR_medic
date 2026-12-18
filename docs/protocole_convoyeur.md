@@ -37,7 +37,7 @@ Depuis tout état : ERREUR ou ARRET_URGENCE -> (l'opérateur demande la reprise)
 | `RUN` | aucun | `OBJET_PASSE` : le capteur a vu l'objet, puis ne le voit plus |
 | `ARRET_CONVOYEUR` | `TAPIS_ARRET`, `PORTE_FERMER` | les deux sont confirmés |
 | `STABILISATION` | aucun | `cycle.stabilisation_s` est écoulé |
-| `PHOTO` | aucun (demande à la caméra) | la photo est bonne **et** enregistrée |
+| `PHOTO` | aucun (demande à la caméra) | toutes les photos (une par face) sont bonnes **et** enregistrées |
 | `ANALYSE` | aucun (OCR et vérification) | la décision est rendue **et** enregistrée |
 | `M1_ROTATION` | `M1_GAUCHE` ou `M1_DROITE` | `M1_GAUCHE_OK` ou `M1_DROITE_OK` |
 | `CHUTE` | aucun | `cycle.chute_s` est écoulé |

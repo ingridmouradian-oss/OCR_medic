@@ -56,7 +56,9 @@ carte:
 
 # --- Webcam (--camera webcam) : HD, ou téléphone vu comme une webcam ----------------
 webcam:
-  indice: 0                   # python -m poste.tester_camera --lister
+  # Une photo par caméra, toutes du même objet : [1, 2] = dessus et dessous (deux
+  # téléphones), [1] = un seul côté. Deuxième téléphone : indice À VÉRIFIER. Trouver les indices : python -m poste.tester_camera --lister
+  indices: [1, 2]
   largeur: 1920
   hauteur: 1080
   exposition: null            # null = automatique ; sous Windows, -5 = 1/32 s

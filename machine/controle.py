@@ -1,4 +1,4 @@
-"""Contrôle d'une photo contre la liste du patient, pour la machine de tri.
+"""Contrôle des photos d'une unité contre la liste du patient, pour la machine de tri.
 
 Même lecture, même vérification et même suivi que le poste (poste/poste.py). Une unité
 A_VERIFIER part dans le bac du patient : il faut donc être sûr que le pharmacien la
@@ -48,8 +48,8 @@ class ControlePatient:
                                      preparation.boites)
         return cls(controler, preparation, dossier_direct=direct.DOSSIER)
 
-    def demander(self, photo: str) -> None:
-        self._photos = [Path(photo)]
+    def demander(self, photos: list[str]) -> None:
+        self._photos = [Path(p) for p in photos]
         self._montrer(direct.ANALYSE)
         self._tache.demander(self._photos)
 

@@ -17,12 +17,12 @@ trop près pour un objet qui arrive sur une plaque et pour l'éclairer.
 
 ```powershell
 python -m poste.tester_camera --lister                 # trouver l'indice
-python -m machine.camera_webcam --indice 1 --distance  # netteté en direct
-python -m machine.camera_webcam --indice 1             # une photo
+python -m machine.camera_webcam --indices 1 --distance # netteté en direct, un téléphone à la fois
+python -m machine.camera_webcam --indices 1 2          # une photo de chaque face
 python -m machine --port COM5 --camera webcam --patient ia_integration/donnees/patients/P003.json
 ```
 
-L'indice se règle ensuite dans la section `webcam` de `config.yaml`. La suite de ce
+Les indices se règlent ensuite dans `webcam.indices` de `config.yaml`. La suite de ce
 document concerne l'OAK-D Lite.
 
 **iPhone avec Iriun, essayé le 17/12/2026.** Sous Windows, il faut aussi l'application
@@ -31,6 +31,18 @@ L'iPhone doit apparaître dans cette application, puis ouvrir Iriun sur l'iPhone
 Sur le PC de test, la caméra 0 est la webcam intégrée, l'iPhone est la **1**. Garder l'iPhone
 déverrouillé, Iriun à l'écran : verrouillé, l'image devient noire ou figée, et la photo est
 refusée.
+
+**Deux téléphones (décidé le 17/12/2026, pas encore essayé).** Un au-dessus de la plaque, un
+en dessous, qui photographie à travers le plexi : les deux faces sont lues sans retourner
+l'objet. Les photos sont prises l'une après l'autre. Si une seule est ratée, les deux sont
+refaites ; après 3 essais, la machine s'arrête. Si les deux faces se contredisent, l'unité est
+A_VERIFIER.
+- Ouvrir Iriun sur les deux téléphones, tous deux en USB. Le second devrait prendre l'indice 2 :
+  à vérifier avec une photo de chacun.
+- Les indices peuvent changer après un rebranchement : contrôler avant chaque démonstration.
+- Plexi transparent, propre et sans rayures. Lumière de côté : une lampe face au plexi s'y
+  reflète. Le téléphone du dessous doit être protégé des chutes et hors du passage de la plaque.
+- L'image ne doit pas être en miroir (réglage d'Iriun), sinon l'OCR ne lit rien.
 
 **Critère :** si le lot et la date ne se lisent pas à l'œil sur la photo, changer de caméra
 ou de distance avant de toucher à l'OCR.

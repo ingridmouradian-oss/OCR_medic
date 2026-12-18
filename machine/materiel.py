@@ -33,7 +33,8 @@ class Evenement:
 @dataclass
 class Photo:
     ok: bool
-    detail: str = ""       # chemin du fichier, ou raison de l'échec
+    chemins: list[str] = field(default_factory=list)  # une photo par face
+    detail: str = ""       # raison de l'échec
 
 
 class SuiviImpossible(Exception):
@@ -53,9 +54,9 @@ class Camera(Protocol):
 
 
 class Controle(Protocol):
-    """Analyse d'une photo. `resultat` enregistre la décision et renvoie le statut."""
+    """Analyse des photos d'une unité. `resultat` enregistre la décision et renvoie le statut."""
 
-    def demander(self, photo: str) -> None: ...
+    def demander(self, photos: list[str]) -> None: ...
     def resultat(self) -> str | None: ...
     def abandonner(self, raison: str) -> str: ...
     def fermer(self) -> None: ...
@@ -149,9 +150,9 @@ class TacheEnFil:
 
 
 class CameraEnFil:
-    """Rend non bloquante une fonction `photographier() -> str` (chemin du fichier)."""
+    """Rend non bloquante une fonction `photographier() -> list[str]` (chemins des fichiers)."""
 
-    def __init__(self, photographier: Callable[[], str], fermer: Callable[[], None] = lambda: None):
+    def __init__(self, photographier: Callable[[], list[str]], fermer: Callable[[], None] = lambda: None):
         self._tache = TacheEnFil(photographier)
         self._fermer = fermer
 
@@ -162,8 +163,10 @@ class CameraEnFil:
         fini = self._tache.resultat()
         if fini is None:
             return None
-        chemin, erreur = fini
-        return Photo(True, chemin) if erreur is None else Photo(False, str(erreur) or type(erreur).__name__)
+        chemins, erreur = fini
+        if erreur is None:
+            return Photo(True, chemins)
+        return Photo(False, detail=str(erreur) or type(erreur).__name__)
 
     def fermer(self) -> None:
         self._tache.fermer()

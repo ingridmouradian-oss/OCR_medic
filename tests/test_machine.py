@@ -269,7 +269,7 @@ def attendre_resultat(camera):
 
 
 def test_camera_en_fil():
-    reponses = iter(["a.jpg", PhotoRatee("floue"), OSError("disque plein")])
+    reponses = iter([["a.jpg"], PhotoRatee("floue"), OSError("disque plein")])
 
     def photographier():
         r = next(reponses)
@@ -283,8 +283,8 @@ def test_camera_en_fil():
         camera.demander()
         resultats.append(attendre_resultat(camera))
     camera.fermer()
-    assert [(p.ok, p.detail) for p in resultats] == [
-        (True, "a.jpg"), (False, "floue"), (False, "disque plein")]
+    assert [(p.ok, p.chemins, p.detail) for p in resultats] == [
+        (True, ["a.jpg"], ""), (False, [], "floue"), (False, [], "disque plein")]
 
 
 def test_photo_en_retard_jetee():
@@ -292,7 +292,7 @@ def test_photo_en_retard_jetee():
     import threading
 
     libre = threading.Event()
-    noms = iter(["ancienne.jpg", "nouvelle.jpg"])
+    noms = iter([["ancienne.jpg"], ["nouvelle.jpg"]])
 
     def photographier():
         libre.wait(5)
@@ -304,7 +304,7 @@ def test_photo_en_retard_jetee():
         time.sleep(0.001)
     camera.demander()
     libre.set()
-    assert attendre_resultat(camera).detail == "nouvelle.jpg"
+    assert attendre_resultat(camera).chemins == ["nouvelle.jpg"]
     camera.fermer()
 
 
@@ -398,7 +398,7 @@ def webcam(config, monkeypatch, capture):
     monkeypatch.setattr(camera_webcam, "regler", lambda *a, **k: None)
     monkeypatch.setattr(camera_webcam, "VIDAGE_S", 0.1)
     config["camera"]["attente_stable_s"] = 0.3
-    return camera_webcam.CameraWebcam(config["webcam"], config["camera"])
+    return camera_webcam.CameraWebcam(0, config["webcam"], config["camera"])
 
 
 def test_webcam_jette_les_images_en_memoire(config, monkeypatch):
@@ -426,6 +426,39 @@ def test_webcam_image_qui_bouge_ou_absente(config, monkeypatch):
         webcam(config, monkeypatch, FausseCapture(lambda n: None)).photographier()
 
 
+def test_une_photo_par_face(config, monkeypatch):
+    tirage = np.random.default_rng(0)
+    faces = {1: tirage.integers(60, 200, (480, 640, 3), np.uint8),
+             2: tirage.integers(60, 200, (480, 640, 3), np.uint8)}
+    captures = {i: FausseCapture(lambda n, i=i: faces[i]) for i in faces}
+    webcam(config, monkeypatch, captures[1])  # remplace le réglage et le vidage
+    monkeypatch.setattr(camera_webcam, "ouvrir_camera", captures.__getitem__)
+    config["webcam"]["indices"] = [1, 2]
+    camera = camera_webcam.Webcams(config["webcam"], config["camera"])
+    photos = camera.photographier()
+    assert all(np.array_equal(p[1:], faces[i][1:]) for i, p in zip((1, 2), photos))
+    # Une seule face ratée suffit à refuser l'ensemble.
+    faces[2] = np.zeros((480, 640, 3), np.uint8)
+    with pytest.raises(PhotoRatee, match="caméra 2 .*sombre"):
+        camera.photographier()
+
+
+@pytest.mark.parametrize("indices", [[], [1, 1], 1, [-1], ["1"], [1, 2, 3]])
+def test_indices_de_webcam_refuses(config, indices):
+    config["webcam"]["indices"] = indices  # trois caméras : delais.photo_s trop court
+    with pytest.raises(cfg.ConfigInvalide):
+        cfg.verifier(config)
+
+
+def test_toutes_les_faces_vont_a_l_analyse(tmp_path):
+    recues = []
+    c = controle(tmp_path, lambda images: recues.extend(images) or decision("CONFORME"))
+    c.demander(["dessus.jpg", "dessous.jpg"])
+    attendre_resultat(c)
+    assert [p.name for p in recues] == ["dessus.jpg", "dessous.jpg"]
+    c.fermer()
+
+
 def test_script_embarque_valide():
     compile(camera_oak.SCRIPT, "script", "exec")
 
@@ -451,7 +484,7 @@ def controle(tmp_path, controler, **options):
     ("CONFORME", 1, 0), ("A_VERIFIER", 0, 1), ("NON_CONFORME", 0, 1)])
 def test_controle_compte_ou_met_en_attente(tmp_path, statut, valides, en_attente):
     c = controle(tmp_path, lambda images: decision(statut))
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     assert attendre_resultat(c) == statut
     etat = c.preparation.etat
     assert (etat["lignes"][0]["valide"], len(etat["en_attente"])) == (valides, en_attente)
@@ -464,7 +497,7 @@ def test_ocr_en_panne_donne_a_verifier_en_attente(tmp_path):
         raise RuntimeError("OCR")
 
     c = controle(tmp_path, plante)
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     assert attendre_resultat(c) == "A_VERIFIER"
     en_attente = c.preparation.etat["en_attente"]
     assert en_attente[0]["decision"]["lecture"]["images"] == ["photo.jpg"]
@@ -480,7 +513,7 @@ def test_analyse_abandonnee_jamais_comptee(tmp_path):
         return decision("CONFORME")
 
     c = controle(tmp_path, lente)
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     assert c.abandonner("trop long") == "A_VERIFIER"
     libre.set()
     c.fermer()
@@ -493,7 +526,7 @@ def test_analyse_abandonnee_jamais_comptee(tmp_path):
 def test_sans_trace_pas_de_tri(tmp_path, statut):
     (tmp_path / "journal.csv").mkdir()  # écriture impossible
     c = controle(tmp_path, lambda images: decision(statut))
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     with pytest.raises(SuiviImpossible):
         attendre_resultat(c)
     etat = c.preparation.etat
@@ -504,7 +537,7 @@ def test_sans_liste_d_attente_pas_de_tri(tmp_path):
     """Sinon l'unité à vérifier serait dans le bac sans que personne le sache."""
     (tmp_path / "prep").write_text("pas un dossier")
     c = controle(tmp_path, lambda images: decision("A_VERIFIER"))
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     with pytest.raises(SuiviImpossible):
         attendre_resultat(c)
 
@@ -552,7 +585,7 @@ def test_boite_prise_en_compte_par_la_machine(tmp_path, monkeypatch):
         creer_controleur(PRESCRIPTION, [Medicament("1", "DOLIPRANE", "500 mg", "gélule")], None,
                          boites=preparation.boites),
         preparation, tmp_path / "journal.csv")
-    c.demander("photo.jpg")
+    c.demander(["photo.jpg"])
     assert attendre_resultat(c) == "CONFORME"
     c.fermer()
     journal = (tmp_path / "journal.csv").read_text(encoding="utf-8")

@@ -214,8 +214,8 @@ class CameraSimulee:
             return None
         self._fin = None
         if self.demandes <= self.pannes.photos_ratees:
-            return Photo(False, "image floue (simulée)")
-        return Photo(True, f"photo_simulee_{self.demandes:03d}.jpg")
+            return Photo(False, detail="image floue (simulée)")
+        return Photo(True, [f"photo_simulee_{self.demandes:03d}.jpg"])
 
     def fermer(self) -> None:
         pass
@@ -233,7 +233,7 @@ class ControleSimule:
         self.rendus = 0
         self._fin: float | None = None
 
-    def demander(self, photo: str) -> None:
+    def demander(self, photos: list[str]) -> None:
         self._fin = self.horloge() + self.DUREE_S
 
     def resultat(self) -> str | None:

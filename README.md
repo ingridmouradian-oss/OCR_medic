@@ -31,6 +31,7 @@ Projet étudiant Imagine & Make 2026 (Centrale).
 | Machine de tri (`machine`) : machine à états, erreurs, simulation | Fait, testé en simulation ; **pas encore avec les moteurs** |
 | Programme Arduino du convoyeur (`optique/convoyeur_mega`) | Écrit et compilé, **pas essayé sur la carte** |
 | Caméra OAK-D Lite (`machine/camera_oak.py`) | Écrit, **jamais essayé avec la caméra** |
+| Deux faces sur la machine (`webcam.indices`) : un téléphone au-dessus, un sous le plexi | Écrit, testé avec de fausses caméras ; **pas encore avec deux téléphones** |
 | Choix de la caméra de la machine | iPhone avec Iriun, en USB : image nette, nom et dosage lus sur une première plaquette ; **machine complète pas encore essayée** ([détails](docs/camera_oak.md)) |
 | Réglage de la webcam (résolution, mise au point, exposition) | En cours : exposition trouvée, **netteté insuffisante pour lire** |
 | Pôles `optique`, `mecanique` (montage) | À faire |
@@ -362,7 +363,7 @@ en priorité.
 pytest
 ```
 
-489 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
+497 tests, en quelques secondes. Ils n'appellent ni les moteurs OCR, ni l'API Anthropic, ni la carte ou les caméras
 (faux port série).
 
 ## Comment la décision est prise

@@ -65,9 +65,9 @@ def lancer_machine(args, config: dict) -> int:
 
                 appareil = CameraOak(config["camera"])
             else:
-                from .camera_webcam import CameraWebcam
+                from .camera_webcam import Webcams
 
-                appareil = CameraWebcam(config["webcam"], config["camera"])
+                appareil = Webcams(config["webcam"], config["camera"])
         except Exception as e:  # DepthAI absent, caméra débranchée ou déjà prise
             journal.error("caméra non disponible : %s", e)
             return 1
@@ -85,8 +85,12 @@ def lancer_machine(args, config: dict) -> int:
             appareil.fermer()
             return 1
         # La photo n'est confirmée qu'une fois le fichier écrit.
-        camera = CameraEnFil(lambda: enregistrer(appareil.photographier(), dossier),
-                              appareil.fermer)
+        def photographier() -> list[str]:
+            images = appareil.photographier()
+            faces = images if isinstance(images, list) else [images]  # OAK : une seule
+            return [enregistrer(image, dossier, f"_face{i}") for i, image in enumerate(faces, 1)]
+
+        camera = CameraEnFil(photographier, appareil.fermer)
     else:
         camera, controle = CameraSimulee(time.monotonic), ControleSimule(time.monotonic)
     try:

@@ -92,7 +92,7 @@ class Machine:
         self.etat = E.CONNEXION
         self.erreur: str | None = None
         self.detectes = 0
-        self.photos: list[str] = []
+        self.photos: list[list[str]] = []  # par unité : une photo par face
         self.statuts: Counter = Counter()  # unités enregistrées, par décision
 
         self.capteur = False             # un objet est devant le capteur
@@ -136,7 +136,7 @@ class Machine:
             self._envoyer("ARRET")
             self._aller(E.ARRETE)
             detail = ", ".join(f"{n} {s}" for s, n in sorted(self.statuts.items()))
-            self.journal.info("bilan : %d objet(s) détecté(s), %d photo(s)%s",
+            self.journal.info("bilan : %d objet(s) détecté(s), %d photographié(s)%s",
                               self.detectes, len(self.photos), f" ; {detail}" if detail else "")
 
     # --- Boucle --------------------------------------------------------------------
@@ -318,8 +318,8 @@ class Machine:
                 return
             raison = "la caméra ne répond pas"
         elif photo.ok:
-            self.photos.append(photo.detail)
-            self.journal.info("PHOTO_OK %s", photo.detail)
+            self.photos.append(photo.chemins)
+            self.journal.info("PHOTO_OK %s", ", ".join(photo.chemins))
             self._aller(E.ANALYSE)
             return
         else:
